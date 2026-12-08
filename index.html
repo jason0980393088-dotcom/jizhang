@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1F3A5F">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="記帳">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>記帳</title>
+</head>
+<body>
+<header class="top">
+  <button class="icon-btn" id="btn-back" hidden aria-label="回首頁">‹</button>
+  <h1 id="title">記帳</h1>
+  <button class="icon-btn" id="btn-settings" aria-label="設定">⚙︎</button>
+</header>
+
+<main>
+  <!-- 首頁 -->
+  <section id="page-home" class="page">
+    <div class="conn" id="conn-status">尚未連線</div>
+
+    <div class="pick">
+      <label class="big-btn primary">
+        📷 拍單據
+        <input type="file" accept="image/*" capture="environment" id="in-camera" hidden>
+      </label>
+      <label class="big-btn">
+        🖼 從相簿選（可選很多張）
+        <input type="file" accept="image/*" multiple id="in-album" hidden>
+      </label>
+    </div>
+
+    <div class="cards">
+      <button class="card" id="card-review">
+        <span class="n" id="n-review">0</span>
+        <span>張要確認</span>
+        <small id="n-reading"></small>
+      </button>
+      <button class="card ok" id="card-write">
+        <span class="n" id="n-confirmed">0</span>
+        <span>張已確認</span>
+        <small>按這裡寫入試算表</small>
+      </button>
+    </div>
+
+    <div class="month-box" id="month-box"></div>
+
+    <h3 class="sub">最近寫入</h3>
+    <ul class="history" id="history"><li class="muted">還沒有</li></ul>
+  </section>
+
+  <!-- 確認頁 -->
+  <section id="page-review" class="page" hidden>
+    <div class="pager">
+      <span id="pager-text">0 / 0</span>
+      <span class="muted">左右滑換下一張</span>
+    </div>
+    <div class="slides" id="slides"></div>
+    <p class="empty muted" id="review-empty" hidden>沒有要確認的單據了 👍</p>
+  </section>
+
+  <!-- 寫入頁 -->
+  <section id="page-write" class="page" hidden>
+    <div id="write-summary"></div>
+    <button class="big-btn primary" id="btn-do-write">寫入試算表</button>
+    <ul class="write-log" id="write-log"></ul>
+  </section>
+
+  <!-- 設定頁 -->
+  <section id="page-settings" class="page" hidden>
+    <div class="form">
+      <label>Claude 金鑰（sk-ant- 開頭）
+        <input type="password" id="set-key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="貼上金鑰">
+      </label>
+      <label>試算表網址（Apps Script 部署網址）
+        <input type="url" id="set-url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+      </label>
+      <label>連線密碼（在試算表「設定」頁 B20）
+        <input type="text" id="set-token" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <label>讀單據用的 AI
+        <select id="set-model">
+          <option value="claude-sonnet-5-5">Sonnet（省錢，電腦印的單據夠用）</option>
+          <option value="claude-opus-5-5">Opus（最準，貴一倍）</option>
+        </select>
+      </label>
+      <button class="big-btn primary" id="btn-save">儲存並測試連線</button>
+      <p id="set-msg" class="msg"></p>
+      <div class="cost" id="cost-box"></div>
+      <details>
+        <summary>其他</summary>
+        <button class="small-btn danger" id="btn-clear-written">清掉「最近寫入」的紀錄</button>
+        <p class="muted">版本 <span id="ver"></span></p>
+      </details>
+    </div>
+  </section>
+</main>
+
+<!-- 看大圖 -->
+<div class="viewer" id="viewer" hidden>
+  <button class="icon-btn close" id="viewer-close" aria-label="關閉">✕</button>
+  <div class="viewer-scroll"><img id="viewer-img" alt="單據照片"></div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
