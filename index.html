@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1F3A5F">
+<meta name="theme-color" content="#17324D">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -11,49 +11,75 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
+<link rel="preload" href="fonts/num-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <title>記帳</title>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 8h3l1.6-2.2h6.8L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13.2" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-slip" viewBox="0 0 24 24"><path d="M6 3h12v18l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 21z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 8h6M9 11.5h6M9 15h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M10.3 3h3.4l.5 2.4 1.7 1 2.3-.8 1.7 2.9-1.8 1.6v2l1.8 1.6-1.7 2.9-2.3-.8-1.7 1-.5 2.4h-3.4l-.5-2.4-1.7-1-2.3.8-1.7-2.9 1.8-1.6v-2L3.8 8.5l1.7-2.9 2.3.8 1.7-1z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
 <header class="top">
-  <button class="icon-btn" id="btn-back" hidden aria-label="回首頁">‹</button>
+  <button class="icon-btn" id="btn-back" hidden aria-label="回上一頁"><svg><use href="#i-back"/></svg></button>
   <h1 id="title">記帳</h1>
-  <button class="icon-btn" id="btn-settings" aria-label="設定">⚙︎</button>
+  <button class="icon-btn" id="btn-settings" aria-label="設定"><svg><use href="#i-gear"/></svg></button>
 </header>
 
 <main>
-  <!-- 首頁 -->
+  <!-- 記帳（首頁） -->
   <section id="page-home" class="page">
-    <div class="conn" id="conn-status">尚未連線</div>
+    <p class="conn" id="conn-status">尚未連線</p>
 
-    <div class="pick">
-      <label class="big-btn primary">
-        📷 拍單據
-        <input type="file" accept="image/*" capture="environment" id="in-camera" hidden>
-      </label>
-      <label class="big-btn">
-        🖼 從相簿選（可選很多張）
-        <input type="file" accept="image/*" multiple id="in-album" hidden>
-      </label>
-    </div>
+    <label class="shoot">
+      <svg class="shoot-icon"><use href="#i-cam"/></svg>
+      <span class="shoot-text">拍單據</span>
+      <span class="shoot-sub">拍好會自動讀出廠商、品項、金額</span>
+      <input type="file" accept="image/*" capture="environment" id="in-camera" hidden>
+    </label>
+    <label class="album">
+      從相簿選照片（可以一次選很多張）
+      <input type="file" accept="image/*" multiple id="in-album" hidden>
+    </label>
 
-    <div class="cards">
-      <button class="card" id="card-review">
-        <span class="n" id="n-review">0</span>
-        <span>張要確認</span>
+    <div class="tally">
+      <button id="card-review">
+        <span class="tally-n"><b id="n-review">0</b> 張</span>
+        <span class="tally-label">要確認</span>
         <small id="n-reading"></small>
       </button>
-      <button class="card ok" id="card-write">
-        <span class="n" id="n-confirmed">0</span>
-        <span>張已確認</span>
-        <small>按這裡寫入試算表</small>
+      <button id="card-write">
+        <span class="tally-n"><b id="n-confirmed">0</b> 張</span>
+        <span class="tally-label">已確認</span>
+        <small id="n-write-hint">確認好的會在這裡等寫入</small>
       </button>
     </div>
 
-    <div class="month-box" id="month-box"></div>
+    <p class="month-line" id="month-box"></p>
 
-    <h3 class="sub">最近寫入</h3>
+    <h2 class="sub">最近寫入</h2>
     <ul class="history" id="history"><li class="muted">還沒有</li></ul>
+  </section>
+
+  <!-- 看帳 -->
+  <section id="page-books" class="page" hidden>
+    <div class="month-bar">
+      <button class="icon-btn" id="bk-prev" aria-label="上個月"><svg><use href="#i-back"/></svg></button>
+      <h2 id="bk-month">—</h2>
+      <button class="icon-btn" id="bk-next" aria-label="下個月"><svg><use href="#i-next"/></svg></button>
+    </div>
+    <div class="seg" role="tablist" id="bk-tabs">
+      <button role="tab" data-tab="pl">損益</button>
+      <button role="tab" data-tab="vendors">廠商</button>
+      <button role="tab" data-tab="slips">單據</button>
+      <button role="tab" data-tab="compare">比較</button>
+    </div>
+    <div id="bk-body" aria-live="polite"></div>
+    <p class="bk-foot"><span id="bk-updated"></span><button class="link-btn" id="bk-refresh">重新整理</button></p>
   </section>
 
   <!-- 確認頁 -->
@@ -63,7 +89,7 @@
       <span class="muted">左右滑換下一張</span>
     </div>
     <div class="slides" id="slides"></div>
-    <p class="empty muted" id="review-empty" hidden>沒有要確認的單據了 👍</p>
+    <p class="empty" id="review-empty" hidden>沒有要確認的單據了。</p>
   </section>
 
   <!-- 寫入頁 -->
@@ -103,13 +129,18 @@
   </section>
 </main>
 
+<nav class="tabbar" id="tabbar">
+  <a href="#home" data-tab="home"><svg><use href="#i-cam"/></svg><span>記帳</span></a>
+  <a href="#books" data-tab="books"><svg><use href="#i-slip"/></svg><span>看帳</span></a>
+</nav>
+
 <!-- 看大圖 -->
 <div class="viewer" id="viewer" hidden>
   <button class="icon-btn close" id="viewer-close" aria-label="關閉">✕</button>
   <div class="viewer-scroll"><img id="viewer-img" alt="單據照片"></div>
 </div>
 
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 
 <script type="module" src="app.js"></script>
 </body>

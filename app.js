@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.0.0';
+const VER = '1.1.0';
 const DEFAULT_CATS = ['海鮮', '肉類', '蔬菜', '酒水飲料', '乾貨調味', '其他食材', '百貨耗材', '餐具', '修繕'];
 const DOC_TYPES = ['銷貨單', '統一發票', '收據', '對帳單', '其他'];
 const PRICE = { 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20] }; // 美元／百萬 token
@@ -12,7 +12,8 @@ const WRITE_BATCH = 4;
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const money = n => (n === null || n === undefined || n === '' || isNaN(n)) ? '—' : '$' + Math.round(Number(n)).toLocaleString('en-US');
+const money = n => (n === null || n === undefined || n === '' || isNaN(n)) ? '—' : (Number(n) < 0 ? '-$' : '$') + Math.abs(Math.round(Number(n))).toLocaleString('en-US');
+const fmt = n => (n === null || n === undefined || n === '' || isNaN(n)) ? '—' : (Number(n) < 0 ? '-' : '') + Math.abs(Math.round(Number(n))).toLocaleString('en-US');
 const num = v => { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(/[,$\s]/g, '')); return isNaN(n) ? null : n; };
 
 // ───────── 本機儲存 ─────────
@@ -52,17 +53,24 @@ const photoUrl = it => { if (!urls.has(it.id)) urls.set(it.id, URL.createObjectU
 const save = it => dbPut(it).catch(e => toast('存檔失敗：' + e.message));
 
 // ───────── 畫面切換 ─────────
-const PAGES = { home: '記帳', review: '確認單據', write: '寫入試算表', settings: '設定' };
+const PAGES = { home: '記帳', books: '看帳', review: '確認單據', write: '寫入試算表', settings: '設定' };
+const MAIN = ['home', 'books'];
+let lastMain = 'home';
 function route() {
   const p = (location.hash || '#home').slice(1);
   const page = PAGES[p] ? p : 'home';
+  const main = MAIN.includes(page);
+  if (main) lastMain = page;
   for (const k of Object.keys(PAGES)) $('#page-' + k).hidden = k !== page;
+  document.body.classList.toggle('no-tabbar', !main);
+  document.querySelectorAll('.tabbar a').forEach(a => { if (a.dataset.tab === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   $('#title').textContent = page === 'home' ? (store.get('info', {}).name || '記帳') : PAGES[page];
-  $('#btn-back').hidden = page === 'home';
+  $('#btn-back').hidden = main;
   $('#btn-settings').hidden = page === 'settings';
   if (page === 'home') renderHome();
+  if (page === 'books') { renderBooks(); loadBooks(); }
   if (page === 'review') renderReview();
-  if (page === 'write') renderWrite();
+  if (page === 'write') { if (confirmed().length) $('#write-log').innerHTML = ''; renderWrite(); }
   if (page === 'settings') renderSettings();
   window.scrollTo(0, 0);
 }
@@ -81,9 +89,13 @@ const confirmed = () => [...items.values()].filter(it => it.status === 'confirme
 function renderHome() {
   const p = pending();
   $('#n-review').textContent = p.length;
+  $('#card-review').classList.toggle('has', p.length > 0);
   const reading = p.filter(it => it.status === 'reading').length;
-  $('#n-reading').textContent = reading ? `其中 ${reading} 張讀取中…` : (p.length ? '按這裡開始確認' : '');
-  $('#n-confirmed').textContent = confirmed().length;
+  $('#n-reading').textContent = reading ? `其中 ${reading} 張讀取中…` : (p.length ? '按這裡開始確認' : '拍好的單據會先到這裡');
+  const c = confirmed().length;
+  $('#n-confirmed').textContent = c;
+  $('#card-write').classList.toggle('has', c > 0);
+  $('#n-write-hint').textContent = c ? '按這裡寫入試算表' : '確認好的會在這裡等寫入';
 
   const info = store.get('info', null);
   const box = $('#month-box');
@@ -92,12 +104,12 @@ function renderHome() {
     const m = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}`;
     const rows = info.recorded.filter(r => r.month === m);
     const total = rows.reduce((a, r) => a + (num(r.amount) || 0), 0);
-    box.innerHTML = `<b>${m} 本月</b>　已記 ${rows.length} 張，進貨 ${money(total)}`;
+    box.innerHTML = `<b>${now.getMonth() + 1} 月</b>已經記了 <span class="amt">${rows.length}</span> 張單據，進貨 <span class="amt">${money(total)}</span>`;
   } else box.innerHTML = '';
 
   const h = store.get('history', []);
   $('#history').innerHTML = h.length
-    ? h.slice(0, 15).map(r => `<li><span>${esc(r.date)}　${esc(r.vendor)}</span><span>${money(r.amount)}</span></li>`).join('')
+    ? h.slice(0, 15).map(r => `<li><span><span class="when">${esc(String(r.date || '').slice(5).replace('-', '/'))}</span>${esc(r.vendor)}</span><span class="amt">${money(r.amount)}</span></li>`).join('')
     : '<li class="muted">還沒有</li>';
 }
 
@@ -120,15 +132,15 @@ async function callSheet(body) {
 
 async function ping(quiet) {
   const c = cfg();
-  if (!c.url) { connStatus('還沒設定，請按右上角 ⚙︎', 'bad'); return null; }
+  if (!c.url) { connStatus('還沒設定，請按右上角齒輪', 'bad'); return null; }
   try {
     const j = await callSheet({ action: 'ping' });
     store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, recorded: j.recorded || [], at: Date.now() });
-    connStatus(`✅ 已連線：${j.name}（${(j.vendors || []).length} 家廠商）`, 'ok');
+    connStatus(`已連線：${j.name}，${(j.vendors || []).length} 家廠商`, 'ok');
     if (!location.hash || location.hash === '#home') { $('#title').textContent = j.name; renderHome(); }
     return j;
   } catch (e) {
-    connStatus('⚠ 連不到試算表：' + e.message, 'bad');
+    connStatus('連不到試算表：' + e.message, 'bad');
     if (!quiet) toast('連不到試算表：' + e.message);
     return null;
   }
@@ -251,7 +263,7 @@ function blobToB64(blob) {
 }
 
 function errText(e) {
-  if (e instanceof Anthropic.AuthenticationError) return '金鑰不對，請到 ⚙︎ 設定重新貼上';
+  if (e instanceof Anthropic.AuthenticationError) return '金鑰不對，請到右上角齒輪重新貼上';
   if (e instanceof Anthropic.PermissionDeniedError) return '這把金鑰沒有權限';
   if (e instanceof Anthropic.RateLimitError) return '一次讀太多張了，等一下再按「重讀」';
   if (e instanceof Anthropic.BadRequestError) {
@@ -267,7 +279,7 @@ async function readSlip(it, model) {
   it.status = 'reading'; it.error = ''; it.model = model || it.model || cfg().model;
   save(it); refresh(it);
   try {
-    if (!cfg().key) throw new Error('還沒設定 Claude 金鑰（右上角 ⚙︎）');
+    if (!cfg().key) throw new Error('還沒設定 Claude 金鑰（右上角齒輪）');
     const data = cfg().key === 'demo' ? await mockRead() : await claudeRead(it);
     normalize(data);
     it.data = data;
@@ -402,7 +414,7 @@ function refresh(it) {
   if (!location.hash || location.hash === '#home') renderHome();
 }
 
-const STATUS = { reading: ['reading', '讀取中…'], ready: ['ready', '請確認'], error: ['error', '讀取失敗'], confirmed: ['confirmed', '✅ 已確認'] };
+const STATUS = { reading: ['reading', '讀取中…'], ready: ['ready', '請確認'], error: ['error', '讀取失敗'], confirmed: ['confirmed', '已確認'] };
 
 function slideEl(it) {
   const el = document.createElement('article');
@@ -413,10 +425,10 @@ function slideEl(it) {
   const locked = it.status === 'confirmed';
   let body = `<span class="status ${cls}">${label}</span>`;
   if (it.status === 'reading') {
-    body += `<p class="muted">Claude 正在讀這張單據，大約 5–15 秒…</p>`;
+    body += `<p class="read-wait">Claude 正在讀這張單據，大約 5–15 秒…</p>`;
   } else if (it.status === 'error' || !d) {
     body += `<ul class="warns"><li class="bad">${esc(it.error || '還沒讀')}</li></ul>
-      <div class="actions"><button class="big-btn" data-act="reread">🔄 重讀</button><button class="big-btn del-btn" data-act="delete">🗑 不要</button></div>`;
+      <div class="actions"><button class="big-btn" data-act="reread">重讀</button><button class="big-btn del-btn" data-act="delete">不要</button></div>`;
   } else {
     const dis = locked ? 'disabled' : '';
     const catOpts = cats().map(c => `<option ${c === d.category ? 'selected' : ''}>${esc(c)}</option>`).join('');
@@ -439,9 +451,9 @@ function slideEl(it) {
       <div class="sum-line">${sumLine(d)}</div>
       <div class="f"><label>備註（會寫進試算表）<textarea data-field="notes" ${dis}>${esc(it.notes || defaultNotes(d))}</textarea></label></div>
       <div class="actions">${locked
-        ? '<button class="big-btn full" data-act="unconfirm">↩ 改回待確認</button>'
-        : `<button class="big-btn ok-btn" data-act="confirm">✅ 確認</button><button class="big-btn del-btn" data-act="delete">🗑 不要</button>
-           <button class="link-btn full" data-act="reread-opus">🔄 讀錯太多？用 Opus 重讀這張（約 NT$1.5）</button>`}</div>`;
+        ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
+        : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>
+           <button class="link-btn full" data-act="reread-opus">讀錯太多？用 Opus 重讀這張（約 NT$1.5）</button>`}</div>`;
   }
   el.innerHTML = `<img class="photo" alt="單據照片" src="${photoUrl(it)}">
     <div class="body">${body}${it.model && d ? `<p class="muted" style="font-size:.75rem;margin:8px 0 0">由 ${it.model.includes('opus') ? 'Opus' : 'Sonnet'} 讀取</p>` : ''}</div>`;
@@ -511,7 +523,7 @@ async function onAct(e) {
     if (bad.length && !confirm(bad.map(x => x[1]).join('\n') + '\n\n還是要確認這張嗎？')) return;
     if (it.notes === '' && it.data.handwritten) it.notes = defaultNotes(it.data);
     it.status = 'confirmed'; save(it); refresh(it);
-    toast('✅ 已確認');
+    toast('已確認');
     nextPending(it);
   }
 }
@@ -520,7 +532,7 @@ function nextPending(after) {
   const list = reviewList();
   const i = list.indexOf(after);
   const next = list.slice(i + 1).concat(list.slice(0, i)).find(x => ['ready', 'error'].includes(x.status));
-  if (!next) { toast('這批都確認完了，回首頁按「寫入試算表」', 3500); return; }
+  if (!next) { toast('這批都確認完了，回「記帳」按「已確認」寫入試算表', 3500); return; }
   const el = $('#slides').querySelector(`[data-id="${next.id}"]`);
   if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }), 250);
 }
@@ -538,8 +550,11 @@ function renderWrite() {
   const rows = Object.entries(groups).sort().map(([k, g]) => `<tr><td>${esc(k)}</td><td class="num">${g.n} 張</td><td class="num">${money(g.sum)}</td></tr>`).join('');
   const total = list.reduce((a, it) => a + (num(it.data.total) || 0), 0);
   $('#write-summary').innerHTML = list.length
-    ? `<table>${rows}<tr><td><b>合計</b></td><td class="num"><b>${list.length} 張</b></td><td class="num"><b>${money(total)}</b></td></tr></table>`
-    : '<p class="muted">還沒有已確認的單據。先到「要確認」那邊一張一張按 ✅。</p>';
+    ? `<table>${rows}<tr class="sum"><td>合計</td><td class="num">${list.length} 張</td><td class="num">${money(total)}</td></tr></table>`
+    : $('#write-log').children.length
+      ? '<p>這批都寫進試算表了。</p><a class="big-btn" href="#books">去看帳</a>'
+      : '<p class="muted">還沒有已確認的單據。先到「要確認」那邊一張一張按「確認」。</p>';
+  $('#btn-do-write').hidden = !list.length && $('#write-log').children.length > 0;
   $('#btn-do-write').disabled = !list.length;
   $('#btn-do-write').textContent = list.length ? `寫入試算表（${list.length} 張）` : '寫入試算表';
 }
@@ -584,7 +599,7 @@ async function doWrite() {
         const label = `${it.data.date}　${it.data.vendor}　${money(it.data.total)}`;
         if (r.ok) {
           r.skipped ? skipN++ : okN++;
-          log.insertAdjacentHTML('beforeend', `<li class="ok">${r.skipped ? '⏭ 已經記過，跳過' : '✅'}　${esc(label)}</li>`);
+          log.insertAdjacentHTML('beforeend', `<li class="ok">${r.skipped ? '已經記過，跳過　' : '寫好了　'}${esc(label)}</li>`);
           const h = store.get('history', []);
           h.unshift({ date: it.data.date, vendor: it.data.vendor, no: it.data.doc_no, amount: num(it.data.total), month: it.data.date.slice(0, 7).replace('-', '.') });
           store.set('history', h.slice(0, 300));
@@ -592,17 +607,225 @@ async function doWrite() {
           if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
         } else {
           badN++;
-          log.insertAdjacentHTML('beforeend', `<li class="bad">❌ ${esc(label)}：${esc(r.msg)}</li>`);
+          log.insertAdjacentHTML('beforeend', `<li class="bad">沒寫進去　${esc(label)}：${esc(r.msg)}</li>`);
         }
       }
     } catch (e) {
       badN += batch.length;
-      log.insertAdjacentHTML('beforeend', `<li class="bad">❌ 這 ${batch.length} 張沒寫進去：${esc(e.message)}（資料還在，可以再按一次）</li>`);
+      log.insertAdjacentHTML('beforeend', `<li class="bad">這 ${batch.length} 張沒寫進去：${esc(e.message)}（資料還在，可以再按一次）</li>`);
     }
   }
   toast(`寫入完成：成功 ${okN} 張${skipN ? `，跳過 ${skipN} 張` : ''}${badN ? `，失敗 ${badN} 張` : ''}`, 4000);
   renderWrite();
+  booksStale();
   ping(true);
+}
+
+// ───────── 看帳 ─────────
+// 試算表每個月份頁的損益表、廠商、單據，存一份在手機裡：打開先顯示存好的，背景再抓新的。
+const BK_TABS = ['pl', 'vendors', 'slips', 'compare'];
+const bk = { month: store.get('bkMonth', null), tab: store.get('bkTab', 'pl'), loading: false, error: '', stamped: new Set() };
+const books = () => store.get('books', null);
+const booksStale = () => { const b = books(); if (b) { b.fetched = 0; store.set('books', b); } };
+const GROUP_LABEL = { '營業成本（食材進貨）': '食材進貨', '平台與刷卡手續費': '手續費' };
+const RATIO = { '主要成本率（食材＋人事）': [0.65, 0.70], 食材成本率: [0.35, 0.38], 人事成本率: [0.35, 0.40], 租金率: [0.15, 0.18] };
+const CAT_COLOR = { 海鮮: '#2B5274', 肉類: '#B4553F', 蔬菜: '#2E6A4E', 酒水飲料: '#D9A21B', 乾貨調味: '#8A6D4E', 其他食材: '#7F93A3',
+  百貨耗材: '#A9B8C2', 餐具: '#C9B48A', 修繕: '#5C6F80' };
+const level = (name, x) => { const t = RATIO[name]; return !t || x === null ? '' : x <= t[0] ? 'good' : x <= t[1] ? 'warn' : 'bad'; };
+const pctTxt = x => (x === null || x === undefined || isNaN(x)) ? '—' : (x * 100).toFixed(1) + '%';
+const monthName = m => `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`;
+
+async function loadBooks(force) {
+  const b = books();
+  if (bk.loading || (!force && b && Date.now() - (b.fetched || 0) < 60000)) return;
+  if (!cfg().url) { renderBooks(); return; }
+  bk.loading = true; bk.error = ''; renderBookFoot();
+  try {
+    const j = await callSheet({ action: 'books' });
+    j.fetched = Date.now();
+    store.set('books', j);
+  } catch (e) {
+    bk.error = /不認得的動作/.test(e.message) ? '試算表的連線程式還是舊版，要重新部署一次' : e.message;
+  }
+  bk.loading = false;
+  if (location.hash === '#books') renderBooks();
+}
+
+function parsePL(pl) {
+  const v = {}, groups = [];
+  let g = null;
+  for (const [a, b, c] of pl || []) {
+    if (a && !b) { g = { name: a, label: GROUP_LABEL[a] || a, items: [], total: null }; groups.push(g); continue; }
+    if (!b) continue;
+    v[b] = c;
+    if (!g || g.name === '重要比例' || g.name === '營業收入') continue;
+    if (b.endsWith('合計') && b !== '營業費用合計') g.total = b;
+    else if (!['毛利', '營業費用合計', '營業利益'].includes(b)) g.items.push({ name: b, value: c });
+  }
+  return { v, groups };
+}
+
+function pickMonth() {
+  const ms = (books()?.months || []).map(m => m.month).sort();
+  if (bk.month && ms.includes(bk.month)) return bk.month;
+  const withRev = (books()?.months || []).filter(m => (parsePL(m.pl).v['營業收入'] || 0) > 0).map(m => m.month).sort();
+  return withRev.pop() || ms[ms.length - 1] || null;
+}
+
+function renderBookFoot() {
+  const b = books();
+  const t = b && b.fetched ? new Date(b.fetched) : null;
+  $('#bk-updated').textContent = bk.loading ? '更新中…'
+    : bk.error ? '沒更新到：' + bk.error
+    : t ? `更新於 ${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '';
+  $('#bk-updated').className = bk.error ? 'bad' : '';
+  $('#bk-refresh').hidden = bk.loading;
+}
+
+function renderBooks() {
+  renderBookFoot();
+  const b = books();
+  const body = $('#bk-body');
+  document.querySelectorAll('#bk-tabs button').forEach(x => x.setAttribute('aria-selected', String(x.dataset.tab === bk.tab)));
+  if (!b || !b.months?.length) {
+    $('#bk-month').textContent = '看帳';
+    $('#bk-prev').disabled = $('#bk-next').disabled = true;
+    body.innerHTML = !cfg().url
+      ? `<div class="bk-msg"><b>還沒連上試算表</b>到右上角齒輪設定好，這裡就會出現每個月的帳。</div>`
+      : bk.error ? `<div class="bk-msg"><b>讀不到帳本</b>${esc(bk.error)}</div>`
+      : `<div class="bk-msg"><b>讀取帳本中…</b>第一次大約要 5 秒。</div>`;
+    return;
+  }
+  const ms = b.months.map(m => m.month).sort();
+  const cur = pickMonth();
+  bk.month = cur;
+  const i = ms.indexOf(cur);
+  $('#bk-month').innerHTML = `<span class="amt">${cur.slice(0, 4)}</span> 年 <span class="amt">${Number(cur.slice(5))}</span> 月`;
+  $('#bk-prev').disabled = i <= 0;
+  $('#bk-next').disabled = i >= ms.length - 1;
+  const m = b.months.find(x => x.month === cur);
+  body.innerHTML = bk.tab === 'vendors' ? renderVendors(m)
+    : bk.tab === 'slips' ? renderSlips(m)
+    : bk.tab === 'compare' ? renderCompare(b.months, cur)
+    : renderPL(m, b.name);
+  if (bk.tab === 'compare') { const w = body.querySelector('.cmp-wrap'); const now = w && w.querySelector('th.now'); if (now) w.scrollLeft = now.offsetLeft - w.clientWidth / 2; }
+}
+
+function plRow(sg, name, val, cls = '', pc = '') {
+  return `<div class="rc-row ${cls}"><span class="sg">${sg}</span><span class="nm">${esc(name)}</span><span class="pc">${pc}</span><span class="amt">${fmt(val)}</span></div>`;
+}
+
+function renderPL(m, shop) {
+  const { v, groups } = parsePL(m.pl);
+  const rev = v['營業收入'];
+  const hasRev = rev > 0;
+  const pc = x => hasRev && x ? pctTxt(x / rev) : '';
+  let rows = plRow('+', '營業收入', hasRev ? rev : null, 'sub-total first', hasRev ? '' : '還沒上傳');
+  for (const g of groups) {
+    if (g.name === '營業收入' || g.name === '重要比例') continue;
+    const total = g.total ? v[g.total] : g.items.reduce((a, x) => a + (x.value || 0), 0);
+    const shown = g.items.filter(x => x.value);
+    if (shown.length) {
+      rows += `<details class="rc-g"><summary>${plRow('−', g.label, total, '', pc(total))}</summary><div class="rc-items">${
+        shown.map(x => `<div><span>${esc(x.name)}${x.name === '還沒拍單據的部分' ? '<br><span class="hint">會計師的總數減掉已記的單據</span>' : ''}</span><span class="amt">${fmt(x.value)}</span></div>`).join('')
+      }</div></details>`;
+    } else rows += plRow('−', g.label, total || 0, 'zero');
+    if (g.total === '營業成本合計') rows += plRow('=', '毛利', hasRev ? v['毛利'] : null, 'sub-total', pc(v['毛利']));
+  }
+  const op = v['營業利益'];
+  const kind = !hasRev ? 'open' : op < 0 ? 'loss' : 'gain';
+  const stampTxt = { open: '進行中', loss: '虧損', gain: '有賺' }[kind];
+  const land = !bk.stamped.has(m.month) && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  bk.stamped.add(m.month);
+  const cost = v['營業成本合計'] || 0;
+  const note = hasRev ? '' : `<p class="rc-note">營業收入要等 POS 的 PDF 上傳，利益和比例現在還不準。這個月已經記了 ${m.slips.length} 張單據，進貨 ${money(cost)}。</p>`;
+  let out = `<div class="receipt-wrap"><div class="receipt">
+      <div class="rc-head"><b>${esc(String(shop || '').replace(/記帳$/, ''))}</b><span>${monthName(m.month)}　損益</span></div>
+      ${rows}
+      <div class="rc-row rc-total ${kind}"><span class="sg">=</span><span class="nm">營業利益</span><span class="pc">${hasRev ? pc(op) : ''}</span><span class="amt">${hasRev ? fmt(op) : '—'}</span></div>
+      ${note}
+      <div class="stamp ${kind}${land ? ' land' : ''}" aria-label="這個月${stampTxt}">${stampTxt}</div>
+    </div></div>`;
+  if (hasRev) {
+    const prime = v['主要成本率（食材＋人事）'];
+    const lv = level('主要成本率（食材＋人事）', prime);
+    const rate = (label, key, hint) => {
+      const x = v[key];
+      return `<div><b>${label}</b><span class="amt ${level(key, x)}">${pctTxt(x)}</span><small>${hint}</small></div>`;
+    };
+    out += `<section class="ratios">
+      <div class="meter">
+        <div class="meter-top"><b>主要成本（食材＋人事）</b><span class="amt ${lv}">${pctTxt(prime)}</span></div>
+        <div class="meter-bar" role="img" aria-label="主要成本 ${pctTxt(prime)}，目標 65% 以下"><i class="bg-${lv || 'good'}" style="width:${Math.min(100, Math.max(0, (prime || 0) * 100))}%"></i><span class="goal" style="left:65%"></span></div>
+        <div class="meter-foot"><span>每賺 100 元，有 ${Math.round((prime || 0) * 100)} 元花在食材和人事</span><span>目標 65%</span></div>
+      </div>
+      <div class="rates">${rate('食材', '食材成本率', '建議 35% 以下')}${rate('人事', '人事成本率', '建議 35% 以下')}${rate('租金', '租金率', '建議 15% 以下')}</div>
+    </section>`;
+  }
+  return out;
+}
+
+function slipBody(s) {
+  const lines = String(s.items || '').split('\n');
+  if (/單號/.test(lines[0] || '')) lines.shift();
+  return `${lines.join('\n').trim() ? `<pre>${esc(lines.join('\n').trim())}</pre>` : '<pre class="muted">沒有品項明細</pre>'}
+    ${s.notes ? `<p class="notes">${esc(s.notes)}</p>` : ''}
+    ${s.photo ? `<a href="${esc(s.photo)}" target="_blank" rel="noopener">看照片</a>` : ''}`;
+}
+
+function noSlipsMsg(m) {
+  const { v } = parsePL(m.pl);
+  if (v['舊資料（未分類）']) return `<div class="bk-msg"><b>這個月只有會計師給的總數</b>沒有一張一張的單據，可以看「損益」。</div>`;
+  return `<div class="bk-msg"><b>這個月還沒有單據</b>拍好、確認、寫入之後，就會出現在這裡。<a class="big-btn primary" href="#home">去拍單據</a></div>`;
+}
+
+function renderVendors(m) {
+  if (!m.vendors.length) return noSlipsMsg(m);
+  const vs = [...m.vendors].sort((a, b) => b.amount - a.amount);
+  const total = vs.reduce((a, x) => a + x.amount, 0);
+  const byCat = {};
+  vs.forEach(x => { byCat[x.category] = (byCat[x.category] || 0) + x.amount; });
+  const cats = Object.entries(byCat).filter(([, a]) => a > 0).sort((a, b) => b[1] - a[1]);
+  const bar = total > 0 ? `<div class="cat-bar" role="img" aria-label="各分類占比">${cats.map(([c, a]) => `<span style="width:${a / total * 100}%;background:${CAT_COLOR[c] || '#7F93A3'}"></span>`).join('')}</div>
+    <div class="cat-legend">${cats.map(([c, a]) => `<span><i style="background:${CAT_COLOR[c] || '#7F93A3'}"></i>${esc(c)} <span class="amt">${Math.round(a / total * 100)}%</span></span>`).join('')}</div>` : '';
+  return `${bar}<ul class="list">${vs.map(x => {
+    const slips = m.slips.filter(s => s.vendor === x.name).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const st = x.statement !== null && x.statement !== undefined ? `<p class="m">對帳單 <span class="amt">${money(x.statement)}</span>　${esc(x.status.replace(/^[✅⚠]\s*/, ''))}</p>` : '';
+    return `<li><details><summary><div><div class="t">${esc(x.name)}</div><div class="m">${esc(x.category)}　${x.count} 張</div></div><span class="amt">${money(x.amount)}</span></summary>
+      <div class="open-body">${st}${slips.map(s => `<div class="slip-card"><div class="m">${esc(s.date)}　單號 ${esc(s.no || '（無）')}　<span class="amt">${money(s.amount)}</span></div>${slipBody(s)}</div>`).join('')}</div></details></li>`;
+  }).join('')}</ul>
+  <p class="list-total"><span>${vs.length} 家廠商</span><span>合計 <span class="amt">${money(total)}</span></span></p>`;
+}
+
+function renderSlips(m) {
+  if (!m.slips.length) return noSlipsMsg(m);
+  const ss = [...m.slips].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const total = ss.reduce((a, s) => a + s.amount, 0);
+  return `<ul class="list">${ss.map(s => `<li><details><summary><div><div class="t">${esc(s.vendor)}</div><div class="m"><span class="amt">${esc(String(s.date).slice(5))}</span>　${esc(s.category)}${s.notes ? '　有備註' : ''}</div></div><span class="amt">${money(s.amount)}</span></summary>
+    <div class="open-body"><div class="slip-card"><div class="m">單號 ${esc(s.no || '（無）')}</div>${slipBody(s)}</div></div></details></li>`).join('')}</ul>
+    <p class="list-total"><span>${ss.length} 張單據</span><span>合計 <span class="amt">${money(total)}</span></span></p>`;
+}
+
+function renderCompare(months, cur) {
+  const ms = [...months].sort((a, b) => a.month.localeCompare(b.month));
+  const data = ms.map(m => { const { v } = parsePL(m.pl); return { m: m.month, v, rev: (v['營業收入'] || 0) > 0 }; });
+  const ROWS = [
+    ['營業收入', d => d.rev ? d.v['營業收入'] : null],
+    ['食材進貨', d => d.v['營業成本合計']],
+    ['毛利', d => d.rev ? d.v['毛利'] : null],
+    ['人事', d => d.v['人事合計']],
+    ['營業費用', d => d.v['營業費用合計']],
+    ['營業利益', d => d.rev ? d.v['營業利益'] : null, 'key'],
+    ['主要成本', d => d.rev ? d.v['主要成本率（食材＋人事）'] : null, 'key', true],
+  ];
+  const head = data.map(d => `<th class="${d.m === cur ? 'now' : ''}" scope="col">${Number(d.m.slice(5))} 月</th>`).join('');
+  const body = ROWS.map(([label, get, cls, pct]) => `<tr class="${cls || ''}"><td>${label}</td>${data.map(d => {
+    const x = get(d);
+    const c = pct ? level('主要成本率（食材＋人事）', x) : (x < 0 ? 'neg' : '');
+    return `<td class="amt ${c} ${d.m === cur ? 'now' : ''}">${pct ? pctTxt(x) : fmt(x)}</td>`;
+  }).join('')}</tr>`).join('');
+  return `<div class="cmp-wrap"><table class="cmp"><thead><tr><th scope="col">項目</th>${head}</tr></thead><tbody>${body}</tbody></table></div>
+    <p class="cmp-note">「—」是營業收入還沒上傳的月份，利益先不算。主要成本目標 65% 以下。</p>`;
 }
 
 // ───────── 設定 ─────────
@@ -660,19 +883,104 @@ async function mockSheet(body) {
   if (body.action === 'write') {
     const results = body.slips.map(s => {
       if (m.recorded.some(r => r.vendor === s.vendor && r.no === s.no)) return { id: s.id, ok: true, skipped: true };
-      m.recorded.push({ month: s.month, vendor: s.vendor, no: s.no, amount: String(s.amount) });
+      m.recorded.push({ month: s.month, vendor: s.vendor, no: s.no, amount: String(s.amount),
+        date: s.date, category: s.category, notes: s.notes, items: s.itemsText });
       if (!m.vendors.some(v => v.name === s.vendor)) m.vendors.push({ name: s.vendor, category: s.category, alias: s.vendorFullName });
       return { id: s.id, ok: true };
     });
     store.set('mockSheet', m);
     return { ok: true, results };
   }
-  return { ok: false, error: 'unknown' };
+  if (body.action === 'books') return mockBooks(m);
+  return { ok: false, error: '不認得的動作：' + body.action };
+}
+
+// 示範帳本：數字都是假的，只用來看畫面
+const MOCK_ROWS = [
+  ['營業收入', ['營業收入']],
+  ['營業成本（食材進貨）', [...DEFAULT_CATS.slice(0, 6), '還沒拍單據的部分'], '營業成本合計'],
+  ['人事', ['薪資', '勞健保（公司負擔）', '員工餐'], '人事合計'],
+  ['租金', ['店租', '洗碗機租金'], '租金合計'],
+  ['水電瓦斯', ['水費', '電費', '瓦斯費'], '水電瓦斯合計'],
+  ['平台與刷卡手續費', ['外送平台手續費', '刷卡手續費'], '手續費合計'],
+  ['行銷', ['網路廣告', '行銷費用'], '行銷合計'],
+  ['營運雜支', ['清潔費', '百貨耗材', '修繕'], '營運雜支合計'],
+  ['設備', ['設備折舊'], '設備合計'],
+];
+function mockPL(val) {
+  const pl = [], v = { ...val }, exp = [];
+  for (const [head, items, total] of MOCK_ROWS) {
+    pl.push([head, '', null]);
+    items.forEach(n => pl.push(['', n, v[n] ?? 0]));
+    if (total) {
+      v[total] = items.reduce((a, n) => a + (v[n] || 0), 0);
+      pl.push(['', total, v[total]]);
+      if (total === '營業成本合計') { v['毛利'] = (v['營業收入'] || 0) - v[total]; pl.push(['', '毛利', v['毛利']]); }
+      else exp.push(v[total]);
+    }
+  }
+  v['營業費用合計'] = exp.reduce((a, b) => a + b, 0);
+  v['營業利益'] = v['毛利'] - v['營業費用合計'];
+  const r = v['營業收入'] || 0, d = x => r ? x / r : 0;
+  pl.push(['', '營業費用合計', v['營業費用合計']], ['', '營業利益', v['營業利益']], ['重要比例', '', null],
+    ['', '食材成本率', d(v['營業成本合計'])], ['', '人事成本率', d(v['人事合計'])],
+    ['', '主要成本率（食材＋人事）', d(v['營業成本合計'] + v['人事合計'])], ['', '租金率', d(v['租金合計'])], ['', '營業利益率', d(v['營業利益'])]);
+  return pl;
+}
+const MOCK_FIXED = { 店租: 40000, 洗碗機租金: 4000, 行銷費用: 12000, 清潔費: 5000, 設備折舊: 200 };
+const MOCK_SLIPS = [
+  ['2026-10-03', '範例海產行', '海鮮', 18600, '• 白蝦 2 公斤　$1,400\n• 透抽 3 公斤　$2,100\n• 鮭魚切片 5 公斤　$15,100\n總計 $18,600（含稅）'],
+  ['2026-10-05', '範例肉舖', '肉類', 9200, '• 梅花豬 8 公斤　$4,800\n• 雞腿排 10 片　$4,400\n總計 $9,200（含稅）'],
+  ['2026-10-07', '範例菜行', '蔬菜', 3150, '• 高麗菜 6 顆　$540\n• 青蔥 2 公斤　$360\n• 雜菜一批　$2,250\n總計 $3,150（含稅）'],
+  ['2026-10-12', '範例酒商', '酒水飲料', 12400, '• 啤酒 610ml/12入 8 箱　$7,120\n• 生啤酒 19 公升 2 桶　$5,000\n• 空桶 2 桶　$0\n總計 $12,400（含稅）\n⚠ 手寫：空瓶退 10 個×2 元＝20 元，總計沒扣'],
+  ['2026-10-18', '範例海產行', '海鮮', 21300, '• 鯖魚 6 公斤　$3,300\n• 生蠔 4 公斤　$6,000\n• 鮭魚切片 4 公斤　$12,000\n總計 $21,300（含稅）'],
+  ['2026-10-24', '範例乾貨行', '乾貨調味', 4280, '• 醬油 6 瓶　$1,080\n• 米酒 12 瓶　$1,200\n• 柴魚片　$2,000\n總計 $4,280（含稅）'],
+  ['2026-11-02', '範例海產行', '海鮮', 19800, '• 白蝦 3 公斤　$2,100\n• 鮭魚切片 6 公斤　$17,700\n總計 $19,800（含稅）'],
+  ['2026-11-09', '範例酒商', '酒水飲料', 9800, '• 啤酒 610ml/12入 6 箱　$5,340\n• 清酒 6 瓶　$4,460\n總計 $9,800（含稅）'],
+];
+function mockBooks(db) {
+  const slips = MOCK_SLIPS.map(([date, vendor, category, amount, items], i) => ({
+    date: date.replace(/-/g, '/'), vendor, no: 'D' + (1000 + i), category, amount, notes: /手寫/.test(items) ? '⚠ 空瓶退 20 元' : '', items, photo: '', month: date.slice(0, 7).replace('-', '.'),
+  }));
+  (db.recorded || []).forEach(r => slips.push({ date: r.date || '', vendor: r.vendor, no: r.no, category: r.category || '其他食材', amount: Number(r.amount) || 0,
+    notes: r.notes || '', items: r.items || '', photo: '', month: r.month }));
+  const now = new Date(), thisM = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const base = {
+    '2026.09': { 營業收入: 498000, 薪資: 172000, 水費: 1200, 電費: 38000, 外送平台手續費: 6100, 刷卡手續費: 3100, 網路廣告: 9000, 百貨耗材: 2600 },
+    '2026.10': { 營業收入: 512000, 薪資: 176000, 瓦斯費: 5200, 外送平台手續費: 6500, 刷卡手續費: 3300, 網路廣告: 8000, 百貨耗材: 3100, 修繕: 1800, 海鮮: 0, 其他食材: 98000 },
+    '2026.11': { 營業收入: 0, 薪資: 0 },
+  };
+  if (!base[thisM]) base[thisM] = { 營業收入: 0 };
+  const months = Object.keys(base).sort().map(month => {
+    const val = { ...MOCK_FIXED, ...base[month] };
+    const own = slips.filter(s => s.month === month);
+    if (month === '2026.09') val['還沒拍單據的部分'] = 171000;
+    own.forEach(s => { val[s.category] = (val[s.category] || 0) + s.amount; });
+    const byV = {};
+    own.forEach(s => { const x = byV[s.vendor] ||= { name: s.vendor, category: s.category, count: 0, amount: 0, statement: null, diff: null, status: '等對帳單' }; x.count++; x.amount += s.amount; });
+    if (byV['範例海產行'] && month === '2026.10') Object.assign(byV['範例海產行'], { statement: 39900, diff: 0, status: '✅ 對上了' });
+    return { month, pl: mockPL(val), vendors: Object.values(byV), slips: own };
+  });
+  return { ok: true, name: '示範小館', at: new Date().toISOString(), months };
 }
 
 // ───────── 開始 ─────────
 async function boot() {
-  $('#btn-back').onclick = () => go('home');
+  $('#btn-back').onclick = () => go(lastMain);
+  $('#bk-tabs').onclick = e => {
+    const t = e.target.closest('[data-tab]');
+    if (!t || !BK_TABS.includes(t.dataset.tab)) return;
+    bk.tab = t.dataset.tab; store.set('bkTab', bk.tab); renderBooks();
+  };
+  const step = d => {
+    const ms = (books()?.months || []).map(m => m.month).sort();
+    const i = ms.indexOf(pickMonth()) + d;
+    if (i < 0 || i >= ms.length) return;
+    bk.month = ms[i]; store.set('bkMonth', bk.month); renderBooks();
+  };
+  $('#bk-prev').onclick = () => step(-1);
+  $('#bk-next').onclick = () => step(1);
+  $('#bk-refresh').onclick = () => loadBooks(true);
   $('#btn-settings').onclick = () => go('settings');
   $('#card-review').onclick = () => go('review');
   $('#card-write').onclick = () => go('write');
@@ -701,7 +1009,7 @@ async function boot() {
   } catch (e) { toast('讀不到手機裡的暫存：' + e.message); }
   route();
   pumpReads();
-  if (cfg().url) ping(true); else connStatus('還沒設定，請按右上角 ⚙︎', 'bad');
+  if (cfg().url) ping(true); else connStatus('還沒設定，請按右上角齒輪', 'bad');
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
