@@ -60,6 +60,9 @@
     </div>
 
     <p class="month-line" id="month-box"></p>
+    <p class="month-line cost-line" id="cost-line"></p>
+
+    <div id="remind-box"></div>
 
     <h2 class="sub">最近寫入</h2>
     <ul class="history" id="history"><li class="muted">還沒有</li></ul>
@@ -76,6 +79,7 @@
       <button role="tab" data-tab="pl">損益</button>
       <button role="tab" data-tab="vendors">廠商</button>
       <button role="tab" data-tab="slips">單據</button>
+      <button role="tab" data-tab="check">檢查</button>
       <button role="tab" data-tab="compare">比較</button>
     </div>
     <div id="bk-body" aria-live="polite"></div>
@@ -139,6 +143,11 @@
   <button class="icon-btn close" id="viewer-close" aria-label="關閉">✕</button>
   <div class="viewer-scroll"><img id="viewer-img" alt="單據照片"></div>
 </div>
+
+<dialog class="dlg" id="dlg" aria-labelledby="dlg-title">
+  <div class="dlg-top"><h2 id="dlg-title"></h2><button class="icon-btn" data-dlg="close" aria-label="關閉">✕</button></div>
+  <div id="dlg-body"></div>
+</dialog>
 
 <div class="toast" id="toast" role="status" hidden></div>
 
