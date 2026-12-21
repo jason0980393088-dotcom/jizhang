@@ -44,7 +44,7 @@
 <main>
   <!-- 記帳（首頁） -->
   <section id="page-home" class="page">
-    <p class="conn" id="conn-status">尚未連線</p>
+    <div class="conn-line"><p class="conn" id="conn-status">尚未連線</p><span class="ver-home" id="ver-home"></span></div>
     <button class="month" id="month-box" aria-label="看這個月的單據"></button>
 
     <div class="home-grid">
@@ -182,6 +182,7 @@
 </dialog>
 
 <div class="toast" id="toast" role="status" hidden></div>
+<button class="new-ver" id="new-ver" hidden>有新版，按這裡更新</button>
 
 <script type="module" src="app.js"></script>
 </body>

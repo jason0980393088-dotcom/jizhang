@@ -488,6 +488,11 @@ body[data-page=review] main { flex: 1; min-height: 0; }
 body.no-tabbar .toast { bottom: calc(env(safe-area-inset-bottom) + 24px); }
 body[data-page=review] .toast { bottom: calc(env(safe-area-inset-bottom) + 92px); }
 .dlg .toast { top: calc(env(safe-area-inset-top) + 14px); bottom: auto !important; }
+.conn-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.ver-home { flex: none; font-size: .8rem; color: var(--muted); }
+.new-ver { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 10px); transform: translateX(-50%); z-index: 55; min-height: 48px; padding: 0 22px;
+  border: 0; border-radius: 24px; background: var(--seal); color: #fff; font: inherit; font-weight: 600; white-space: nowrap; box-shadow: 0 10px 26px -10px rgba(0, 0, 0, .55); }
+.new-ver[hidden] { display: none; }
 .empty { text-align: center; padding: 48px 16px; color: var(--muted); }
 
 /* ───────── 對話框：手機從下面上來，iPad 在中間 ───────── */

@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.7.1';
+const VER = '1.7.2';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -2261,7 +2261,34 @@ async function boot() {
       loadBooks().then(() => { if (!location.hash || location.hash === '#home') renderHome(); }); // 首頁的提醒要用
     });
   } else connStatus('還沒設定，請按右上角齒輪', 'bad');
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  $('#ver-home').textContent = `版本 ${VER}`;
+  if ('serviceWorker' in navigator && location.protocol === 'https:') autoUpdate();
+}
+
+// ───────── 自動更新：背景抓好新版就換上；手上有事的話先跳一條「有新版」讓人自己按 ─────────
+function autoUpdate() {
+  const sw = navigator.serviceWorker;
+  let had = !!sw.controller, touched = false, ready = false, busyAdd = false;
+  const atHome = () => ['', '#home', '#books'].includes(location.hash);
+  const free = () => atHome() && !touched && !$('#dlg').open && !reading && !readQueue.length;
+  const swap = () => { if (free()) location.reload(); else $('#new-ver').hidden = false; };
+  addEventListener('pointerdown', () => { touched = true; }, true);
+  $('#new-ver').onclick = async () => {
+    if (busyAdd) return;
+    if (reading || readQueue.length) { toast('單據還在讀，讀完再按一次'); return; }
+    busyAdd = true; await addChain; location.reload();
+  };
+  sw.addEventListener('controllerchange', () => {
+    if (!had) { had = true; return; } // 第一次安裝，不是更新
+    ready = true; swap();
+  });
+  sw.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    if (had) reg.update().catch(() => {}); // 每次打開都問一次有沒有新版
+    document.addEventListener('visibilitychange', () => { // 從背景切回來時再問一次有沒有新版
+      if (document.visibilityState !== 'visible') return;
+      if (ready) swap(); else reg.update().catch(() => {});
+    });
+  }).catch(() => {});
 }
 
 boot();
