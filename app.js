@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.5.0';
+const VER = '1.6.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -27,6 +27,12 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => (n === null || n === undefined || n === '' || isNaN(n)) ? '—' : (Number(n) < 0 ? '-$' : '$') + Math.abs(Math.round(Number(n))).toLocaleString('en-US');
 const fmt = n => (n === null || n === undefined || n === '' || isNaN(n)) ? '—' : (Number(n) < 0 ? '-' : '') + Math.abs(Math.round(Number(n))).toLocaleString('en-US');
+const icon = (n, c = '') => `<svg class="${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+/** 換內容時滑一下（系統設定「減少動態效果」就不動） */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const slideIn = (el, dx = 0, dy = 0) => { if (el && el.animate && !calm.matches) el.animate([{ opacity: 0, transform: `translate(${dx}px, ${dy}px)` }, { opacity: 1, transform: 'none' }], { duration: 230, easing: 'cubic-bezier(.2, 0, 0, 1)' }); };
+/** 數字變了就跳一下 */
+const setNum = (el, n) => { const t = String(n); if (el.textContent === t) return; el.textContent = t; el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); };
 const pad2 = n => String(n).padStart(2, '0');
 const ymOf = d => `${d.getFullYear()}.${pad2(d.getMonth() + 1)}`;
 /** 各種日期寫法 → YYYY-MM-DD */
@@ -79,6 +85,11 @@ function route() {
   const p = (location.hash || '#home').slice(1);
   const page = PAGES[p] ? p : 'home';
   const main = MAIN.includes(page);
+  const was = document.body.dataset.page;
+  if (was !== page) {
+    document.body.dataset.dir = !was ? 'none' : MAIN.includes(was) && main ? 'tab' : main ? 'pop' : 'push';
+    document.body.dataset.page = page;
+  }
   if (main) lastMain = page;
   for (const k of Object.keys(PAGES)) $('#page-' + k).hidden = k !== page;
   document.body.classList.toggle('no-tabbar', !main);
@@ -107,14 +118,21 @@ const confirmed = () => [...items.values()].filter(it => it.status === 'confirme
 
 function renderHome() {
   const p = pending();
-  $('#n-review').textContent = p.length;
+  setNum($('#n-review'), p.length);
   $('#card-review').classList.toggle('has', p.length > 0);
   const reading = p.filter(it => it.status === 'reading').length;
-  $('#n-reading').textContent = reading ? `其中 ${reading} 張讀取中…` : (p.length ? '按這裡開始確認' : '拍好的單據會先到這裡');
+  $('#n-reading').textContent = reading ? `其中 ${reading} 張讀取中…` : (p.length ? '按這裡開始確認' : '拍好的先到這裡');
   const c = confirmed().length;
-  $('#n-confirmed').textContent = c;
+  setNum($('#n-confirmed'), c);
+  const th = p.filter(it => it.photo).slice(-3), sig = th.map(it => it.id).join();
+  if ($('#thumbs').dataset.sig !== sig) { $('#thumbs').dataset.sig = sig; $('#thumbs').innerHTML = th.map(it => `<img alt="" src="${photoUrl(it)}">`).join(''); }
+  for (const [id, key, txt] of [['#report-s', '營業收入', 'CSV、PDF，可以一次選好幾份'], ['#salary-s', '薪資', '自動挑最近一個月']]) {
+    const miss = missingMonths(key), el = $(id);
+    el.textContent = miss.length ? `還缺 ${miss.map(m => Number(m.slice(5))).join('、')} 月` : txt;
+    el.classList.toggle('need', miss.length > 0);
+  }
   $('#card-write').classList.toggle('has', c > 0);
-  $('#n-write-hint').textContent = c ? (store.get('writeQueued', false) ? '排隊中：有網路會自動寫入' : '按這裡寫入試算表') : '確認好的會在這裡等寫入';
+  $('#n-write-hint').textContent = c ? (store.get('writeQueued', false) ? '排隊中：有網路會自動寫入' : '按這裡寫入試算表') : '確認好的在這裡等寫入';
   const rm = reminders();
   $('#remind-box').innerHTML = rm.length ? `<h2 class="sub">提醒</h2><ul class="remind">${rm.map(([c2, t]) => `<li class="${c2}">${esc(t)}</li>`).join('')}</ul>` : '';
   const cost = store.get('cost', {})[ymOf(new Date())];
@@ -127,7 +145,8 @@ function renderHome() {
     const m = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}`;
     const rows = info.recorded.filter(r => r.month === m);
     const total = rows.reduce((a, r) => a + (num(r.amount) || 0), 0);
-    box.innerHTML = `<b>${now.getMonth() + 1} 月</b>已經記了 <span class="amt">${rows.length}</span> 張單據，進貨 <span class="amt">${money(total)}</span>`;
+    const html = `<span class="hm-label">${now.getMonth() + 1} 月已經記的單據</span><span class="hm-num amt">${money(total)}</span><span class="hm-sub">${rows.length} 張</span>`;
+    if (box.innerHTML !== html) box.innerHTML = html;
   } else box.innerHTML = '';
 
   const h = store.get('history', []);
@@ -209,8 +228,10 @@ function addFiles(files) {
   return addChain;
 }
 
+const isPhoto = f => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name);
+
 async function addFilesNow(files, hint) {
-  const list = files.filter(f => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png)$/i.test(f.name));
+  const list = files.filter(isPhoto);
   if (!list.length) return;
   // 同一張照片選第二次：讀之前就擋掉（不花讀取費）
   const seen = new Set([...items.values()].map(it => it.hash).filter(Boolean).concat([...addingHashes]));
@@ -230,7 +251,7 @@ async function addFilesNow(files, hint) {
       readQueue.push(it.id);
     } catch (e) { toast('有一張照片打不開：' + e.message); }
   }
-  if (added && hint && $('#in-hint').value.trim() === hint) { $('#in-hint').value = ''; store.set('hintDraft', ''); }
+  if (added && hint && $('#in-hint').value.trim() === hint) { $('#in-hint').value = ''; $('#in-hint').style.height = ''; store.set('hintDraft', ''); }
   toast(added ? `加入 ${added} 張，${hint ? '附上你打的提醒，' : ''}開始讀取…${dup ? `（${dup} 張之前加過了，跳過）` : ''}` : `這 ${dup} 張照片之前都加過了，沒有再加`, 3500);
   pumpReads();
   renderHome();
@@ -512,7 +533,10 @@ function updatePager() {
 function refresh(it) {
   if (location.hash === '#review') {
     const old = $('#slides').querySelector(`[data-id="${it.id}"]`);
-    if (old) old.replaceWith(slideEl(it));
+    if (old) { // 換掉內容，但停在原本捲到的地方
+      const el = slideEl(it), y = old.scrollTop, y2 = old.querySelector('.body').scrollTop;
+      old.replaceWith(el); el.scrollTop = y; el.querySelector('.body').scrollTop = y2;
+    }
     else renderReview();
     updatePager();
   }
@@ -524,10 +548,10 @@ const STATUS = { reading: ['reading', '讀取中…'], waiting: ['reading', '等
 /** 確認頁：打字告訴 Claude 再讀一次 */
 function tellBox(it) {
   const opus = (it.model || '').includes('opus');
-  return `<details class="tell" ${it.hint ? 'open' : ''}><summary>讀錯了？打字告訴 Claude 再讀一次</summary>
-    <textarea data-field="hint" rows="2" maxlength="500" aria-label="要提醒 Claude 的事" placeholder="例如：手寫的 20 是退瓶的錢，總計要扣掉">${esc(it.hint || '')}</textarea>
+  return `<details class="tell" ${it.hint ? 'open' : ''}><summary>${icon('say', 'ic-s')}讀錯了？打字告訴 Claude 再讀一次</summary>
+    <div class="tell-in"><textarea data-field="hint" rows="2" maxlength="500" aria-label="要提醒 Claude 的事" placeholder="例如：手寫的 20 是退瓶的錢，總計要扣掉">${esc(it.hint || '')}</textarea>
     <div class="tell-btns"><button class="small-btn" data-act="reread">重讀（約 NT$${opus ? 1.5 : 0.5}）</button>${opus ? '' : '<button class="small-btn" data-act="reread-opus">用 Opus 重讀，比較準（約 NT$1.5）</button>'}</div>
-    <p class="tell-note">重讀會換掉你在這張改過的內容。</p></details>`;
+    <p class="tell-note">重讀會換掉你在這張改過的內容。</p></div></details>`;
 }
 
 function slideEl(it) {
@@ -564,7 +588,7 @@ function slideEl(it) {
         <td><input data-item="name" value="${esc(x.name)}" ${dis}></td>
         <td><input data-item="qtyunit" value="${esc([x.qty ?? '', x.unit ?? ''].join(' ').trim())}" ${dis}></td>
         <td><input class="num" data-item="amount" inputmode="decimal" value="${esc(x.amount ?? '')}" ${dis}></td>
-        <td>${locked ? '' : '<button class="del" data-act="delrow" aria-label="刪除這行">×</button>'}</td></tr>`).join('');
+        <td>${locked ? '' : '<button class="del" data-act="delrow" aria-label="刪除這行">' + icon('x') + '</button>'}</td></tr>`).join('');
     body += `<ul class="warns">${checks(it).map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>
       <div class="f grid2">
         <label class="full">廠商<input data-field="vendor" list="vl-${it.id}" value="${esc(d.vendor)}" ${dis}><datalist id="vl-${it.id}">${vOpts}</datalist></label>
@@ -577,13 +601,15 @@ function slideEl(it) {
       <table class="items"><thead><tr><th class="w-name">品項</th><th class="w-qty">數量</th><th class="w-amt num">金額</th><th></th></tr></thead><tbody>${rows}</tbody></table>
       ${locked ? '' : '<button class="link-btn" data-act="addrow">＋ 加一行品項</button>'}
       <div class="sum-line">${sumLine(d)}</div>
-      <div class="f"><label>備註（會寫進試算表）<textarea data-field="notes" ${dis}>${esc(it.notes || defaultNotes(d))}</textarea></label></div>
+      <div class="f"><label>備註（會寫進試算表）<textarea data-field="notes" ${dis}>${esc(it.notes || defaultNotes(d))}</textarea></label></div>${locked ? '' : tellBox(it)}
       <div class="actions">${locked
         ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
-        : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>${locked ? '' : tellBox(it)}`;
+        : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>`;
   }
-  el.innerHTML = `<img class="photo" alt="單據照片" src="${photoUrl(it)}">
-    <div class="body">${body}${it.model && d ? `<p class="muted" style="font-size:.75rem;margin:8px 0 0">由 ${it.model.includes('opus') ? 'Opus' : 'Sonnet'} 讀取</p>` : ''}</div>`;
+  const by = it.model && d ? `<p class="muted read-by">由 ${it.model.includes('opus') ? 'Opus' : 'Sonnet'} 讀取</p>` : '';
+  const k = by ? body.lastIndexOf('<div class="actions">') : -1; // 放在按鈕前面，按鈕才會貼在最下面
+  el.innerHTML = `<div class="shot ${it.status === 'reading' ? 'reading' : ''}"><img class="photo" alt="單據照片，按一下放大" src="${photoUrl(it)}">${locked ? `<span class="stamp${it._stamp ? ' land' : ''}" aria-hidden="true">確認</span>` : ''}</div>
+    <div class="body">${k < 0 ? body + by : body.slice(0, k) + by + body.slice(k)}</div>`;
   return el;
 }
 
@@ -643,11 +669,11 @@ function statementBody(it) {
       <label>對帳單總額<input class="total" data-sfield="total" inputmode="decimal" value="${esc(d.total ?? '')}"></label>
     </div>
     <div class="stmt">${cmp}</div>
+    <p class="muted stmt-note">對帳單不會變成一張單據，只會把總額記在試算表「進貨（照廠商）」這家的「對帳單金額」，照片也會存起來。漏拍的單請另外拍進來。</p>${tellBox(it)}
     <div class="actions">
       <button class="big-btn ok-btn" data-act="stmt-save">記下對帳單金額</button><button class="big-btn del-btn" data-act="delete">不要</button>
       <button class="link-btn full" data-act="stmt-refresh">重新比對（抓最新的帳）</button>
-    </div>
-    <p class="muted" style="font-size:.8rem">對帳單不會變成一張單據，只會把總額記在試算表「進貨（照廠商）」這家的「對帳單金額」，照片也會存起來。漏拍的單請另外拍進來。</p>${tellBox(it)}`;
+    </div>`;
 }
 
 async function saveStatement(it) {
@@ -753,8 +779,8 @@ async function onAct(e) {
     const bad = checks(it).filter(([c, t]) => c === 'bad' && !t.startsWith('這批裡面'));
     if (bad.length && !confirm(bad.map(x => x[1]).join('\n') + '\n\n還是要確認這張嗎？')) return;
     if (it.notes === '' && it.data.handwritten) it.notes = defaultNotes(it.data);
-    it.status = 'confirmed'; save(it); refresh(it);
-    toast('已確認');
+    it.status = 'confirmed'; save(it);
+    it._stamp = true; refresh(it); delete it._stamp;
     nextPending(it);
   }
 }
@@ -765,7 +791,7 @@ function nextPending(after) {
   const next = list.slice(i + 1).concat(list.slice(0, i)).find(x => ['ready', 'error'].includes(x.status) && x.data?.doc_type !== '對帳單');
   if (!next) { toast('這批都確認完了，回「記帳」按「已確認」寫入試算表', 3500); return; }
   const el = $('#slides').querySelector(`[data-id="${next.id}"]`);
-  if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }), 250);
+  if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }), 520); // 等印章蓋好
 }
 
 // ───────── 寫入 ─────────
@@ -781,10 +807,10 @@ function renderWrite() {
   const rows = Object.entries(groups).sort().map(([k, g]) => `<tr><td>${esc(k)}</td><td class="num">${g.n} 張</td><td class="num">${money(g.sum)}</td></tr>`).join('');
   const total = list.reduce((a, it) => a + (num(it.data.total) || 0), 0);
   $('#write-summary').innerHTML = list.length
-    ? `<table>${rows}<tr class="sum"><td>合計</td><td class="num">${list.length} 張</td><td class="num">${money(total)}</td></tr></table>`
+    ? `<div class="wr-card receipt-wrap"><div class="receipt"><div class="rc-head"><b>進貨單</b><span>確認沒問題就寫進試算表</span></div><table>${rows}<tr class="sum"><td>合計</td><td class="num">${list.length} 張</td><td class="num">${money(total)}</td></tr></table></div></div>`
     : $('#write-log').children.length
-      ? '<p>這批都寫進試算表了。</p><a class="big-btn" href="#books">去看帳</a>'
-      : '<p class="muted">還沒有已確認的單據。先到「要確認」那邊一張一張按「確認」。</p>';
+      ? `<div class="wr-card receipt-wrap done"><div class="receipt"><div class="rc-head"><b>進貨單</b><span>這批都寫進試算表了</span></div><div class="stamp gain land" aria-hidden="true">入帳</div></div></div><a class="big-btn primary" href="#books">去看帳</a>`
+      : '<p class="wr-empty">還沒有已確認的單據。<br>先到「要確認」那邊一張一張按「確認」。</p>';
   $('#btn-do-write').hidden = !list.length && $('#write-log').children.length > 0;
   $('#btn-do-write').disabled = !list.length;
   $('#btn-do-write').textContent = list.length ? `寫入試算表（${list.length} 張）` : '寫入試算表';
@@ -881,8 +907,8 @@ const books = () => store.get('books', null);
 const booksStale = () => { const b = books(); if (b) { b.fetched = 0; store.set('books', b); } };
 const GROUP_LABEL = { '營業成本（食材進貨）': '食材進貨', '平台與刷卡手續費': '手續費' };
 const RATIO = { '主要成本率（食材＋人事）': [0.65, 0.70], 食材成本率: [0.35, 0.38], 人事成本率: [0.35, 0.40], 租金率: [0.15, 0.18] };
-const CAT_COLOR = { 海鮮: '#2B5274', 肉菜乾貨: '#B4553F', 酒水飲料: '#D9A21B', 其他食材: '#2E6A4E', 水電瓦斯: '#7F93A3',
-  耗材用品: '#A9B8C2', 餐具: '#C9B48A', 修繕: '#5C6F80', 清潔衛生: '#8A6D4E' };
+const CAT_COLOR = { 海鮮: 'var(--c-sea)', 肉菜乾貨: 'var(--c-veg)', 酒水飲料: 'var(--c-sake)', 其他食材: 'var(--c-etc)', 水電瓦斯: 'var(--c-util)',
+  耗材用品: 'var(--c-use)', 餐具: 'var(--c-dish)', 修繕: 'var(--c-fix)', 清潔衛生: 'var(--c-clean)' };
 const level = (name, x) => { const t = RATIO[name]; return !t || x === null ? '' : x <= t[0] ? 'good' : x <= t[1] ? 'warn' : 'bad'; };
 const pctTxt = x => (x === null || x === undefined || isNaN(x)) ? '—' : (x * 100).toFixed(1) + '%';
 const monthName = m => `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`;
@@ -939,6 +965,7 @@ function renderBooks() {
   const b = books();
   const body = $('#bk-body');
   document.querySelectorAll('#bk-tabs button').forEach(x => x.setAttribute('aria-selected', String(x.dataset.tab === bk.tab)));
+  $('#bk-tabs').style.setProperty('--i', BK_TABS.indexOf(bk.tab));
   if (!b || !b.months?.length) {
     $('#bk-month').textContent = '看帳';
     $('#bk-prev').disabled = $('#bk-next').disabled = true;
@@ -991,21 +1018,21 @@ function renderPL(m, shop) {
   const op = v['營業利益'];
   const kind = !hasRev ? 'open' : op < 0 ? 'loss' : 'gain';
   const stampTxt = { open: '進行中', loss: '虧損', gain: '有賺' }[kind];
-  const land = !bk.stamped.has(m.month) && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const land = !bk.stamped.has(m.month); // 每個月份第一次打開才「印出來」＋蓋章
   bk.stamped.add(m.month);
   const cost = v['營業成本合計'] || 0;
   const note = hasRev ? '' : `<p class="rc-note">營業收入要等 POS 的 PDF 上傳，利益和比例現在還不準。這個月已經記了 ${m.slips.length} 張單據，進貨 ${money(cost)}。</p>`;
-  let out = `<div class="receipt-wrap"><div class="receipt">
+  let out = `<div class="pl-grid${land ? ' print-in' : ''}"><div class="receipt-wrap"><div class="receipt${land ? ' print' : ''}">
       <div class="rc-head"><b>${esc(String(shop || '').replace(/記帳$/, ''))}</b><span>${monthName(m.month)}　損益</span></div>
       ${rows}
       <div class="rc-row rc-total ${kind}"><span class="sg">=</span><span class="nm">營業利益</span><span class="pc">${hasRev ? pc(op) : ''}</span><span class="amt">${hasRev ? fmt(op) : '—'}</span></div>
       ${note}
       <div class="stamp ${kind}${land ? ' land' : ''}" aria-label="這個月${stampTxt}">${stampTxt}</div>
     </div></div>
-    <div class="tools">
-      <button class="small-btn" data-tool="revenue">${hasRev ? '更新' : '上傳'}營收檔</button>
-      <button class="small-btn" data-tool="salary">帶入薪資</button>
-      <button class="small-btn" data-tool="export">匯出給會計</button>
+    <div class="pl-side"><div class="tools">
+      <button class="small-btn" data-tool="revenue">${icon('upload')}${hasRev ? '更新' : '上傳'}營收檔</button>
+      <button class="small-btn" data-tool="salary">${icon('pay')}帶入薪資</button>
+      <button class="small-btn" data-tool="export">${icon('share')}匯出給會計</button>
     </div>`;
   if (hasRev) {
     const prime = v['主要成本率（食材＋人事）'];
@@ -1023,7 +1050,7 @@ function renderPL(m, shop) {
       <div class="rates">${rate('食材', '食材成本率', '建議 35% 以下')}${rate('人事', '人事成本率', '建議 35% 以下')}${rate('租金', '租金率', '建議 15% 以下')}</div>
     </section>`;
   }
-  return out;
+  return out + '</div></div>';
 }
 
 /** 損益裡的一行：點開看是哪些單據、手打了多少 */
@@ -1085,7 +1112,7 @@ function renderVendors(m) {
 }
 
 function renderSlips() {
-  return `<div class="search"><input type="search" id="bk-q" value="${esc(bk.q)}" placeholder="找單據：廠商、品名、單號、金額（全部月份）" autocomplete="off" enterkeyhint="search"></div>
+  return `<div class="search"><input type="search" id="bk-q" value="${esc(bk.q)}" placeholder="找廠商、品名、單號、金額" autocomplete="off" enterkeyhint="search"></div>
     <div id="slip-results"></div>`;
 }
 
@@ -1148,6 +1175,14 @@ function reminders(onlyMonth) {
       if (!(v['薪資'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的薪資還沒帶入（首頁按「帶入打卡薪資」）`]);
     }
   }
+  return out;
+}
+
+/** 過完了、但還沒有這個數字的月份（從開始一張一張記的那個月算起） */
+function missingMonths(key) {
+  const b = books(), out = [];
+  if (!b || !b.months?.length) return out;
+  for (let i = mIdx(FIRST_NEW), end = mIdx(ymOf(new Date())); i < end; i++) if (!(plOf(mName(i), key) > 0)) out.push(mName(i));
   return out;
 }
 
@@ -1343,7 +1378,7 @@ function renderCheck(m) {
   const list = Object.entries(CHECKS).map(([k, label]) => {
     const n = is.filter(x => x.type === k).length;
     const extra = k === 'phone' ? `<small>比對了這支手機寫入的 ${matched} 張</small>` : '';
-    return `<li class="${n ? 'no' : 'yes'}"><span>${n ? '⚠' : '✓'}</span><div>${label}${n ? `<b>（${n}）</b>` : ''}${extra}</div></li>`;
+    return `<li class="${n ? 'no' : 'yes'}">${icon(n ? 'alert' : 'ok')}<div>${label}${n ? `<b>（${n}）</b>` : ''}${extra}</div></li>`;
   }).join('');
   const issues = is.length ? `<ul class="chk-issues">${is.map(x => `<li class="${x.lvl}"><p>${esc(x.text)}</p>${x.s ? slipLine(x.s) : ''}</li>`).join('')}</ul>` : '';
   const withPhoto = slips.filter(s => s.photo);
@@ -1358,7 +1393,7 @@ function renderCheck(m) {
     <p class="muted rr-note">讓 Claude 再看一次照片，跟試算表逐張比廠商、日期、單號、金額。每張約 NT$${per}，要花錢，所以要按了才會做。</p>
     <div class="rr-btns">
       <button class="big-btn" data-rr="all" ${withPhoto.length ? '' : 'disabled'}>全部 ${withPhoto.length} 張（約 NT$${Math.ceil(withPhoto.length * per)}）</button>
-      ${flagged.length ? `<button class="big-btn" data-rr="flagged">只重讀上面有 ⚠ 的 ${flagged.length} 張（約 NT$${Math.ceil(flagged.length * per)}）</button>` : ''}
+      ${flagged.length ? `<button class="big-btn" data-rr="flagged">只重讀上面有問題的 ${flagged.length} 張（約 NT$${Math.ceil(flagged.length * per)}）</button>` : ''}
     </div>
     ${rrHtml}`;
 }
@@ -1419,7 +1454,7 @@ const reportSchema = {
   type: 'object', additionalProperties: false,
   required: ['kind', 'month', 'period_from', 'period_to', 'gross_sales', 'net_sales', 'tax', 'breakdown', 'people', 'salary_total', 'uncertain'],
   properties: {
-    kind: { type: 'string', enum: ['revenue', 'salary', 'other'] },
+    kind: { type: 'string', enum: ['revenue', 'salary', 'slip', 'other'] },
     month: nullable('string'), period_from: nullable('string'), period_to: nullable('string'),
     gross_sales: nullable('number'), net_sales: nullable('number'), tax: nullable('number'),
     breakdown: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'amount'], properties: { name: { type: 'string' }, amount: nullable('number') } } },
@@ -1438,7 +1473,7 @@ async function claudeReadReport(name, content) {
       content,
       { type: 'text', text: `檔名：${name}
 請讀這份檔案：
-- kind：營收報表填 revenue，薪資表填 salary，兩種都不是填 other。
+- kind：營收報表填 revenue，薪資表填 salary，進貨的單據（銷貨單、統一發票、收據、繳費單、對帳單）填 slip，都不是填 other。
 - month：內容涵蓋的月份，格式 YYYY.MM（民國年要換成西元）。跨月就填大部分天數所在的月份。內容沒寫月份就填 null，不要用檔名猜。
 - period_from／period_to：內容的起訖日期 YYYY-MM-DD，沒有就填 null。
 - gross_sales：（營收）含稅的營業額總計，已經扣掉折扣、退貨、作廢。
@@ -1570,7 +1605,7 @@ function fromClaude(d) {
     if (!people.length && t === null) return { kind: 'other' };
     return { kind: 'salary', months: { [k]: { people, total: t !== null ? t : sum } }, warns };
   }
-  if (d.kind !== 'revenue') return { kind: 'other' };
+  if (d.kind !== 'revenue') return { kind: d.kind === 'slip' ? 'slip' : 'other' };
   return { kind: 'revenue', warns, months: { [k]: { gross: num(d.gross_sales), net: num(d.net_sales), tax: num(d.tax), from, to, breakdown: d.breakdown } } };
 }
 
@@ -1603,6 +1638,7 @@ async function analyzeReport(f, fallback) {
       pdf ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: await blobToB64(f) } }
         : { type: 'text', text: '檔案內容（CSV）：\n' + text.slice(0, 150000) }));
   }
+  if (rep.kind === 'slip') throw new Error('這份是進貨單據，不是報表。單據請用照片加進來');
   if (rep.kind === 'other') throw new Error('看起來不是營收報表，也不是薪資表');
   return { ...rep, file: f, pdf, ...pickReportMonth(rep, f.name, fallback) };
 }
@@ -1617,6 +1653,13 @@ function pickReportFiles(fallback) {
   inp.accept = '.csv,.pdf,text/csv,text/comma-separated-values,application/pdf,application/vnd.ms-excel,text/plain';
   inp.onchange = () => { if (inp.files && inp.files.length) reportFlow([...inp.files], fallback); };
   inp.click();
+}
+
+/** 「選檔案」：照片當單據讀，其他的當營收、薪資檔認 */
+function takeFiles(files) {
+  const all = [...files], pic = all.filter(isPhoto), rest = all.filter(f => !isPhoto(f));
+  if (pic.length) addFiles(pic);
+  if (rest.length) reportFlow(rest);
 }
 
 async function reportFlow(files, fallback) {
@@ -2011,17 +2054,21 @@ function mockBooks(db) {
 
 // ───────── 開始 ─────────
 async function boot() {
+  document.body.classList.add('hello'); setTimeout(() => document.body.classList.remove('hello'), 1200); // 開 App 時門簾晃一下
   $('#btn-back').onclick = () => go(lastMain);
   $('#bk-tabs').onclick = e => {
     const t = e.target.closest('[data-tab]');
     if (!t || !BK_TABS.includes(t.dataset.tab)) return;
+    const d = BK_TABS.indexOf(t.dataset.tab) - BK_TABS.indexOf(bk.tab);
     bk.tab = t.dataset.tab; store.set('bkTab', bk.tab); renderBooks();
+    if (d) slideIn($('#bk-body'), d > 0 ? 24 : -24);
   };
   const step = d => {
     const ms = (books()?.months || []).map(m => m.month).sort();
     const i = ms.indexOf(pickMonth()) + d;
     if (i < 0 || i >= ms.length) return;
     bk.month = ms[i]; store.set('bkMonth', bk.month); renderBooks();
+    slideIn($('#bk-body'), d * 24); slideIn($('#bk-month'), d * 12);
   };
   $('#bk-prev').onclick = () => step(-1);
   $('#bk-next').onclick = () => step(1);
@@ -2068,8 +2115,11 @@ async function boot() {
   for (const id of ['#in-camera', '#in-album']) {
     $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
   }
+  $('#in-file').onchange = e => { takeFiles(e.target.files); e.target.value = ''; };
   $('#in-hint').value = store.get('hintDraft', '');
-  $('#in-hint').oninput = e => store.set('hintDraft', e.target.value); // 開相機時頁面可能重載，打的字先存著
+  const growHint = () => { const t = $('#in-hint'); if (CSS.supports('field-sizing', 'content')) return; t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; };
+  if (store.get('hintDraft', '')) requestAnimationFrame(growHint);
+  $('#in-hint').oninput = e => { growHint(); store.set('hintDraft', e.target.value); }; // 開相機時頁面可能重載，打的字先存著
   const slides = $('#slides');
   slides.addEventListener('input', onEdit);
   slides.addEventListener('change', onEdit);
