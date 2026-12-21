@@ -103,6 +103,13 @@ body.no-tabbar .tabbar { display: none; }
 #card-write.has b { color: var(--kelp); }
 #card-write.has small { color: var(--kelp); font-weight: 700; }
 
+/* 每月一次的事：營收、薪資 */
+.month-end { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.month-end .big-btn { min-height: 52px; padding: 8px 6px; font-size: .98rem; }
+.month-end small { grid-column: 1 / 3; margin: 0 2px; font-size: .78rem; color: var(--muted); }
+.rp-why { margin-left: 8px; font-weight: 400; color: var(--kelp); }
+.rp-file { margin-top: 0; overflow-wrap: anywhere; }
+
 .month-line { margin: 12px 2px 0; font-size: .92rem; color: var(--muted); }
 .month-line:empty { display: none; }
 .month-line b { color: var(--text); }

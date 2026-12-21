@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.4.0';
+const VER = '1.5.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -1003,7 +1003,7 @@ function renderPL(m, shop) {
       <div class="stamp ${kind}${land ? ' land' : ''}" aria-label="這個月${stampTxt}">${stampTxt}</div>
     </div></div>
     <div class="tools">
-      <button class="small-btn" data-tool="revenue">${hasRev ? '更新' : '上傳'}營收 PDF</button>
+      <button class="small-btn" data-tool="revenue">${hasRev ? '更新' : '上傳'}營收檔</button>
       <button class="small-btn" data-tool="salary">帶入薪資</button>
       <button class="small-btn" data-tool="export">匯出給會計</button>
     </div>`;
@@ -1142,10 +1142,10 @@ function reminders(onlyMonth) {
     const v = m ? parsePL(m.pl).v : {};
     const past = T < cur;
     if ((past && (T !== prev || day >= 3)) || (onlyMonth && past)) {
-      if (!(v['營業收入'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的營業收入還沒上傳（看帳 → 損益 → 上傳營收 PDF）`]);
+      if (!(v['營業收入'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的營業收入還沒上傳（首頁按「上傳營收、薪資檔」）`]);
     }
     if ((past && (T !== prev || day >= 8)) || (onlyMonth && past)) {
-      if (!(v['薪資'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的薪資還沒帶入（看帳 → 損益 → 帶入薪資）`]);
+      if (!(v['薪資'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的薪資還沒帶入（首頁按「帶入打卡薪資」）`]);
     }
   }
   return out;
@@ -1414,32 +1414,38 @@ async function rereadMonth(m, onlyFlagged) {
   paint();
 }
 
-// ───────── 營業收入：上傳 POS 報表 PDF ─────────
-const revenueSchema = {
+// ───────── 上傳營收、薪資檔：自己認種類和月份（CSV 在手機上直接算，其他的請 Claude 讀） ─────────
+const reportSchema = {
   type: 'object', additionalProperties: false,
-  required: ['month', 'period_from', 'period_to', 'gross_sales', 'net_sales', 'tax', 'breakdown', 'uncertain'],
+  required: ['kind', 'month', 'period_from', 'period_to', 'gross_sales', 'net_sales', 'tax', 'breakdown', 'people', 'salary_total', 'uncertain'],
   properties: {
+    kind: { type: 'string', enum: ['revenue', 'salary', 'other'] },
     month: nullable('string'), period_from: nullable('string'), period_to: nullable('string'),
     gross_sales: nullable('number'), net_sales: nullable('number'), tax: nullable('number'),
     breakdown: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'amount'], properties: { name: { type: 'string' }, amount: nullable('number') } } },
+    people: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'amount'], properties: { name: { type: 'string' }, amount: nullable('number') } } },
+    salary_total: nullable('number'),
     uncertain: { type: 'array', items: { type: 'string' } },
   },
 };
 
-async function claudeReadRevenue(b64) {
+async function claudeReadReport(name, content) {
   const res = await client().beta.messages.create({
     model: cfg().model, max_tokens: 8000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema: revenueSchema } },
-    system: '你是台灣餐廳的記帳助理。使用者會給你 POS 系統匯出的營收報表 PDF，請找出整個月的營業額，轉成指定格式的 JSON。',
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: reportSchema } },
+    system: '你是台灣餐廳的記帳助理。使用者會給你一份檔案，可能是 POS 系統匯出的營收報表，也可能是員工薪資表。請判斷是哪一種、是哪個月份，找出整個月的數字，轉成指定格式的 JSON。',
     messages: [{ role: 'user', content: [
-      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } },
-      { type: 'text', text: `請讀這份營收報表：
-- month：報表涵蓋的月份，格式 YYYY.MM（民國年要換成西元）。跨月就填大部分天數所在的月份。
-- period_from／period_to：報表的起訖日期 YYYY-MM-DD。
-- gross_sales：含稅的營業額總計（已經扣掉退貨、作廢、折讓）。
-- net_sales：未稅的銷售額，報表上有寫才填，沒寫填 null。tax：營業稅，有寫才填。
-- breakdown：依付款方式或通路列出的金額（例如現金、信用卡、LINE Pay、Ubereats、外送），報表有的才列。
-- 看不清楚或有疑問的地方寫進 uncertain，不要猜數字。` },
+      content,
+      { type: 'text', text: `檔名：${name}
+請讀這份檔案：
+- kind：營收報表填 revenue，薪資表填 salary，兩種都不是填 other。
+- month：內容涵蓋的月份，格式 YYYY.MM（民國年要換成西元）。跨月就填大部分天數所在的月份。內容沒寫月份就填 null，不要用檔名猜。
+- period_from／period_to：內容的起訖日期 YYYY-MM-DD，沒有就填 null。
+- gross_sales：（營收）含稅的營業額總計，已經扣掉折扣、退貨、作廢。
+- net_sales：（營收）未稅的銷售額，有寫才填，沒寫填 null。tax：營業稅，有寫才填。
+- breakdown：（營收）依付款方式或通路列出的金額（例如現金、信用卡、外送），有的才列。
+- people：（薪資）每個人的姓名和應發金額（還沒扣勞健保、代扣之前的）。salary_total：應發金額合計。
+- 不適用的欄位填 null 或空的清單。看不清楚或有疑問的地方寫進 uncertain，不要猜數字。` },
     ] }],
   });
   addCost(res.model || cfg().model, res.usage);
@@ -1448,105 +1454,315 @@ async function claudeReadRevenue(b64) {
   try { return JSON.parse(text); } catch { throw new Error('讀到的內容格式不對，請再試一次'); }
 }
 
-function revenueFlow(month) {
+const monTxt = m => `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`;
+const isMon = m => /^20\d{2}\.(0[1-9]|1[0-2])$/.test(m || '');
+const prevMonth = () => { const n = new Date(); return ymOf(new Date(n.getFullYear(), n.getMonth() - 1, 1)); };
+
+/** CSV 的字：UTF-8、Big5（舊的 Excel）、UTF-16 都認得 */
+async function fileText(f) {
+  const b = new Uint8Array(await f.arrayBuffer());
+  if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b);
+  if (b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('big5').decode(b); }
+}
+
+function parseCsv(text) {
+  const head = text.slice(0, 3000);
+  const sep = [',', '\t', ';'].map(s => [s, head.split(s).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = [];
+  let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') { cell += '"'; i++; }
+      else q = false;
+    } else if (c === '"' && !cell.trim()) { q = true; cell = ''; }
+    else if (c === sep) { row.push(cell.trim()); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell.trim()); rows.push(row); row = []; cell = '';
+    } else cell += c;
+  }
+  if (cell || row.length) { row.push(cell.trim()); rows.push(row); }
+  return rows.filter(r => r.some(x => x));
+}
+
+/** 檔名裡的月份：10月報、2026-10、202610、115年10月、十月。沒寫年就是 { y: null } */
+function nameMonth(name) {
+  const s = String(name).normalize('NFKC').replace(/\.[a-z0-9]{2,5}$/i, '');
+  let m = s.match(/(?:^|\D)(20\d{2})\s*[年.\-_/ ]?\s*(1[0-2]|0?[1-9])(?=月|\D|$|[0-3]\d(?:\D|$))/);
+  if (m) return { y: Number(m[1]), m: Number(m[2]) };
+  m = s.match(/(?:^|\D)(1[1-4]\d)\s*[年.\-_/]\s*(1[0-2]|0?[1-9])(?=\D|$)/) || s.match(/(?:^|\D)(1[1-4]\d)(0[1-9]|1[0-2])(?=\D|$)/);
+  if (m) return { y: Number(m[1]) + 1911, m: Number(m[2]) };
+  m = s.match(/(?:^|\D)(1[0-2]|0?[1-9])\s*月/);
+  if (m) return { y: null, m: Number(m[1]) };
+  m = s.match(/(十[一二]?|[一二三四五六七八九])\s*月/);
+  if (m) return { y: null, m: m[1][0] === '十' ? 10 + ' 一二'.indexOf(m[1][1] || ' ') : ' 一二三四五六七八九'.indexOf(m[1]) };
+  return null;
+}
+/** 只有月沒有年：當成最近一次的那個月 */
+const guessYear = m => { const n = new Date(); return `${n.getFullYear() - (m > n.getMonth() + 1 ? 1 : 0)}.${pad2(m)}`; };
+
+/** 認得的 CSV 直接算；不認得回 null（交給 Claude） */
+function readKnownCsv(rows) {
+  const find = (r, ...names) => { for (const n of names) { const i = r.indexOf(n); if (i >= 0) return i; } return -1; };
+  for (let h = 0; h < Math.min(rows.length, 15); h++) {
+    const r = rows[h], body = rows.slice(h + 1);
+    // POS 月報：每天一列，最下面一列總計
+    const cDate = find(r, '銷售日期', '營業日期', '交易日期', '日期'), cGross = find(r, '營業額'), cNet = find(r, '營業淨額'), cTax = find(r, '稅額');
+    if (cDate >= 0 && cGross >= 0) {
+      const by = {};
+      let bad = 0;
+      for (const x of body) {
+        const d = normDate(x[cDate]);
+        if (!d) continue;
+        const g = num(x[cGross]), n = cNet >= 0 ? num(x[cNet]) : null;
+        if (g === null || (cNet >= 0 && n === null)) { bad++; continue; }
+        const k = d.slice(0, 7).replace('-', '.');
+        const o = by[k] = by[k] || { gross: 0, net: cNet >= 0 ? 0 : null, tax: 0, from: d, to: d, days: new Set() };
+        o.gross += g; if (n !== null) o.net += n; if (cTax >= 0) o.tax += num(x[cTax]) || 0;
+        if (d < o.from) o.from = d; if (d > o.to) o.to = d;
+        if (o.days.has(d)) o.dup = true;
+        o.days.add(d);
+      }
+      const ks = Object.keys(by).filter(isMon);
+      if (!ks.length) return null;
+      const warns = bad ? [`有 ${bad} 天的金額看不懂，沒有算進去`] : [];
+      const t = body.find(x => /^(總計|合計)$/.test(x[cDate] || x[0] || ''));
+      if (t && num(t[cGross]) !== null) {
+        const sum = (k) => ks.reduce((a, m) => a + (by[m][k] || 0), 0);
+        const off = Math.abs(num(t[cGross]) - sum('gross')) >= 1 || (cNet >= 0 && num(t[cNet]) !== null && Math.abs(num(t[cNet]) - sum('net')) >= 1);
+        if (off) warns.push(`每天加起來（含稅 ${fmt(sum('gross'))}）跟檔案的總計 ${fmt(t[cGross])} 對不起來`);
+      }
+      const months = {};
+      ks.forEach(k => { const o = by[k]; months[k] = { gross: o.gross, net: o.net, tax: cTax >= 0 ? o.tax : null, from: o.from, to: o.to, days: o.days.size, dup: !!o.dup, breakdown: [] }; });
+      return { kind: 'revenue', months, warns };
+    }
+    // 打卡系統的「月結」：一個人一列
+    const cYm = find(r, '年月', '月份'), cName = find(r, '姓名', '員工姓名', '員工'), cPay = find(r, '應發金額', '應發合計', '應發薪資', '總計');
+    if (cName >= 0 && cPay >= 0) {
+      const cType = find(r, '薪制'), months = {};
+      for (const x of body) {
+        if (!x[cName] || /^(總計|合計|小計)$/.test(x[cName]) || /^(總計|合計|小計)$/.test(x[0])) continue;
+        const ym = cYm >= 0 ? String(x[cYm] || '').match(/(20\d{2})\D*(1[0-2]|0?[1-9])(?!\d)/) : null;
+        if (cYm >= 0 && !ym) continue;
+        const k = ym ? `${ym[1]}.${pad2(ym[2])}` : '';
+        (months[k] = months[k] || { people: [] }).people.push({ name: x[cName], type: cType >= 0 ? x[cType] || '' : '', amount: num(x[cPay]) });
+      }
+      if (!Object.keys(months).length) return null;
+      Object.values(months).forEach(o => { o.total = o.people.reduce((a, p) => a + (p.amount || 0), 0); });
+      return { kind: 'salary', months, warns: [] };
+    }
+  }
+  return null;
+}
+
+/** Claude 讀的結果整理成跟 CSV 一樣的樣子 */
+function fromClaude(d) {
+  const from = normDate(d.period_from), to = normDate(d.period_to);
+  const k = isMon(d.month) ? d.month : (to ? to.slice(0, 7).replace('-', '.') : '');
+  const warns = d.uncertain.map(u => '不確定：' + u);
+  if (d.kind === 'salary') {
+    const people = d.people.map(p => ({ name: p.name, type: '', amount: num(p.amount) }));
+    const sum = people.reduce((a, p) => a + (p.amount || 0), 0), t = num(d.salary_total);
+    if (people.length && t !== null && Math.abs(t - sum) >= 1) warns.push(`每個人加起來 ${fmt(sum)}，跟檔案的合計 ${fmt(t)} 對不起來`);
+    if (!people.length && t === null) return { kind: 'other' };
+    return { kind: 'salary', months: { [k]: { people, total: t !== null ? t : sum } }, warns };
+  }
+  if (d.kind !== 'revenue') return { kind: 'other' };
+  return { kind: 'revenue', warns, months: { [k]: { gross: num(d.gross_sales), net: num(d.net_sales), tax: num(d.tax), from, to, breakdown: d.breakdown } } };
+}
+
+/** 檔名＋內容 → 月份，和一句怎麼判斷的 */
+function pickReportMonth(rep, name, fallback) {
+  const inside = Object.keys(rep.months).filter(isMon).sort();
+  const f = nameMonth(name);
+  const hit = f && inside.find(k => Number(k.slice(5)) === f.m && (!f.y || Number(k.slice(0, 4)) === f.y));
+  const many = inside.length > 1 ? `這份檔案有 ${inside.map(k => Number(k.slice(5)) + ' 月').join('、')}，要記別的月份就改上面的月份` : '';
+  if (hit) return { month: hit, why: '檔名和內容都是這個月', warn: many };
+  if (inside.length) {
+    const best = rep.kind === 'revenue' ? [...inside].sort((a, b) => (rep.months[b].days || 0) - (rep.months[a].days || 0))[0] : inside[inside.length - 1];
+    if (f) return { month: best, why: '照檔案內容', warn: `檔名寫 ${f.y ? f.y + ' 年 ' : ''}${f.m} 月，但內容是 ${monTxt(best)}，請看一下有沒有拿錯檔案` };
+    return { month: best, why: '照檔案內容', warn: many };
+  }
+  if (f) return { month: f.y ? `${f.y}.${pad2(f.m)}` : guessYear(f.m), why: '內容沒寫月份，照檔名', warn: '' };
+  return { month: fallback || prevMonth(), why: '', warn: '檔名和內容都看不出是哪個月，請自己選月份' };
+}
+
+async function analyzeReport(f, fallback) {
+  if (f.size > 25 * 1024 * 1024) throw new Error('檔案太大（超過 25MB）');
+  const pdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+  if (!pdf && /\.(xlsx?|numbers|ods|docx?|jpe?g|png|heic|zip)$/i.test(f.name)) throw new Error('只收 CSV 和 PDF，請把檔案另存成其中一種再上傳');
+  const text = pdf ? '' : await fileText(f);
+  let rep = pdf ? null : readKnownCsv(parseCsv(text));
+  if (!rep) {
+    if (!pdf && (!text.trim() || text.includes('\u0000'))) throw new Error('這個檔案是空的，或不是 CSV');
+    if (!cfg().key) throw new Error('這份要請 Claude 讀，但還沒設定 Claude 金鑰');
+    rep = fromClaude(cfg().key === 'demo' ? await mockReport(f.name) : await claudeReadReport(f.name,
+      pdf ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: await blobToB64(f) } }
+        : { type: 'text', text: '檔案內容（CSV）：\n' + text.slice(0, 150000) }));
+  }
+  if (rep.kind === 'other') throw new Error('看起來不是營收報表，也不是薪資表');
+  return { ...rep, file: f, pdf, ...pickReportMonth(rep, f.name, fallback) };
+}
+
+let booksChain = Promise.resolve();
+const reloadBooks = () => { booksChain = booksChain.then(() => loadBooks(true)).then(() => { if (!location.hash || location.hash === '#home') renderHome(); }); };
+const plOf = (month, key) => { const m = (books()?.months || []).find(x => x.month === month); return m ? parsePL(m.pl).v[key] || 0 : 0; };
+
+function pickReportFiles(fallback) {
   const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = 'application/pdf,.pdf';
-  inp.onchange = async () => {
-    const f = inp.files && inp.files[0];
-    if (!f) return;
-    if (f.size > 25 * 1024 * 1024) { toast('檔案太大（超過 25MB）'); return; }
-    if (!cfg().key) { toast('還沒設定 Claude 金鑰'); return; }
-    openDlg('上傳營收報表', busyHtml('Claude 正在讀報表，大約 10–30 秒…'));
-    let b64, data;
-    try {
-      b64 = await blobToB64(f);
-      data = cfg().key === 'demo' ? await mockRevenue(month) : await claudeReadRevenue(b64);
-    } catch (e) { setDlg(`<p class="bad">讀不到：${esc(errText(e))}</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>`); return; }
-    const mon = /^\d{4}\.\d{2}$/.test(data.month || '') ? data.month : month;
-    const opts = [];
-    if (num(data.net_sales) !== null) opts.push(['net', '未稅銷售額', num(data.net_sales)]);
-    if (num(data.gross_sales) !== null) opts.push(['gross', '含稅營業額', num(data.gross_sales)]);
-    const old = (books()?.months || []).find(x => x.month === mon);
-    const oldRev = old ? parsePL(old.pl).v['營業收入'] : 0;
-    const sepRev = parsePL((books()?.months || []).find(x => x.month === '2026.09')?.pl).v['營業收入']; // 會計師給的 9 月數字，從帳本讀，不寫在程式裡
-    setDlg(`<div class="f grid2">
-        <label class="full">月份<input type="month" data-e="month" value="${esc(mon.replace('.', '-'))}"></label>
-      </div>
-      <p class="rv-h">要記哪一個數字？</p>
-      <div class="rv-opts">${opts.map(([k, label, v], i) => `<label class="rv-opt"><input type="radio" name="rv" value="${v}" ${i === 0 ? 'checked' : ''}><span>${label}</span><b class="amt">${money(v)}</b></label>`).join('')}
-        <label class="rv-opt"><input type="radio" name="rv" value="own" ${opts.length ? '' : 'checked'}><span>自己打</span><input class="amt" data-e="own" inputmode="decimal" placeholder="金額"></label>
-      </div>
-      ${opts.length === 2 ? `<p class="muted dlg-note">損益表的營業收入通常是未稅的。不確定的話，可以先上傳 9 月的報表，跟會計師的${sepRev > 0 ? ` ${fmt(sepRev)} ` : '數字'}比比看。</p>` : ''}
-      ${data.period_from ? `<p class="muted dlg-note">報表期間 ${esc(data.period_from)}～${esc(data.period_to || '')}</p>` : ''}
-      ${data.breakdown.length ? `<table class="rv-bd">${data.breakdown.map(x => `<tr><td>${esc(x.name)}</td><td class="amt">${money(x.amount)}</td></tr>`).join('')}</table>` : ''}
-      ${data.uncertain.length ? `<ul class="warns">${data.uncertain.map(u => `<li>不確定：${esc(u)}</li>`).join('')}</ul>` : ''}
-      ${oldRev > 0 ? `<ul class="warns"><li class="bad">這個月已經有營業收入 ${money(oldRev)}，寫入會蓋掉</li></ul>` : ''}
-      <div class="actions"><button class="big-btn ok-btn" data-dlg="save">寫入營業收入</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
-      save: async btn => {
-        const m2 = dlgVal('month').replace('-', '.');
-        const pick = $('#dlg-body').querySelector('input[name=rv]:checked');
-        const amount = pick && pick.value === 'own' ? num(dlgVal('own')) : num(pick && pick.value);
-        if (!/^\d{4}\.\d{2}$/.test(m2) || amount === null) { toast('月份和金額都要有'); return; }
-        btn.disabled = true; btn.textContent = '寫入中…';
-        const note = ['POS 營收報表' + (data.period_from ? `（${data.period_from}～${data.period_to || ''}）` : ''),
-          num(data.gross_sales) !== null ? '含稅 ' + fmt(data.gross_sales) : '', num(data.net_sales) !== null ? '未稅 ' + fmt(data.net_sales) : '',
-          ...data.breakdown.map(x => `${x.name} ${fmt(x.amount)}`)].filter(Boolean).join('\n');
-        try {
-          await callSheet({ action: 'revenue', month: m2, amount, note, pdf: { data: b64, name: f.name } });
-          closeDlg(); toast(`${Number(m2.slice(5))} 月營業收入記好了：${money(amount)}`, 3500);
-          await loadBooks(true);
-        } catch (e) { btn.disabled = false; btn.textContent = '寫入營業收入'; toast('沒寫進去：' + e.message, 4000); }
-      },
-    });
-  };
+  inp.type = 'file'; inp.multiple = true;
+  inp.accept = '.csv,.pdf,text/csv,text/comma-separated-values,application/pdf,application/vnd.ms-excel,text/plain';
+  inp.onchange = () => { if (inp.files && inp.files.length) reportFlow([...inp.files], fallback); };
   inp.click();
 }
 
-// ───────── 薪資：從打卡系統帶入 ─────────
+async function reportFlow(files, fallback) {
+  openDlg('上傳營收、薪資', busyHtml('讀檔案中…'));
+  const reps = [], bad = [];
+  for (const [i, f] of files.entries()) {
+    setDlg(busyHtml(`讀第 ${i + 1} 份，共 ${files.length} 份：${f.name}${/\.pdf$/i.test(f.name) ? '（PDF 要 10–30 秒）' : ''}`));
+    try { reps.push(await analyzeReport(f, fallback)); } catch (e) { bad.push(`${f.name}：${errText(e)}`); }
+    if (!$('#dlg').open) return;
+  }
+  reps.sort((a, b) => a.month.localeCompare(b.month));
+  const done = [], wrote = {};
+  const badHtml = bad.length ? `<ul class="warns">${bad.map(t => `<li class="bad">讀不到 ${esc(t)}</li>`).join('')}</ul>` : '';
+  const finish = () => {
+    if (done.length === 1 && !bad.length) { closeDlg(); toast(`${done[0]} 記好了`, 3500); return; }
+    if (!done.length && !bad.length) { closeDlg(); return; }
+    $('#dlg-title').textContent = '上傳營收、薪資';
+    setDlg(`${badHtml}${done.length ? `<ul class="warns">${done.map(t => `<li class="ok-li">${esc(t)} 記好了</li>`).join('')}</ul>` : ''}
+      <div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>`, {});
+  };
+  const show = i => {
+    if (i >= reps.length) { finish(); return; }
+    const rep = reps[i], last = i === reps.length - 1, isRev = rep.kind === 'revenue', key = isRev ? '營業收入' : '薪資';
+    $('#dlg-title').textContent = `上傳${isRev ? '營收' : '薪資'}${reps.length > 1 ? `（${i + 1}／${reps.length}）` : ''}`;
+    const paint = month => {
+      const auto = month === rep.month;
+      const d = rep.months[month] || rep.months[rep.month] || Object.values(rep.months)[0];
+      const warns = [];
+      if (auto && rep.warn) warns.push(['', rep.warn]);
+      if (!auto && !rep.months[month] && Object.keys(rep.months).some(isMon)) warns.push(['bad', `檔案裡沒有 ${monTxt(month)} 的資料，下面是 ${monTxt(rep.month)} 的數字`]);
+      rep.warns.forEach(w => warns.push(['', w]));
+      const old = wrote[month + key] ?? plOf(month, key);
+      let main, opts = [];
+      if (isRev) {
+        if (d.net !== null) opts.push(['net', '未稅（營業淨額）', d.net]);
+        if (d.gross !== null) opts.push(['gross', '含稅（營業額）', d.gross]);
+        const want = store.get('revPick', 'net'), sel = opts.some(o => o[0] === want) ? want : opts[0]?.[0];
+        const sep = plOf('2026.09', '營業收入'); // 會計師給的 9 月數字，從帳本讀，不寫在程式裡
+        if (d.dup) warns.push(['bad', '有同一天出現兩次，金額可能重複算了']);
+        if (d.days) {
+          const all = Number(lastDayOf(month).slice(8));
+          if (rep.months[month] && d.days < all) warns.push(['', `這份只有 ${d.days} 天（${d.from.slice(5).replace('-', '/')}～${d.to.slice(5).replace('-', '/')}），${Number(month.slice(5))} 月有 ${all} 天，還沒滿一個月`]);
+        }
+        main = `<p class="rv-h">要記哪一個數字？</p>
+          <div class="rv-opts">${opts.map(([k, label, v]) => `<label class="rv-opt"><input type="radio" name="rv" value="${k}" ${k === sel ? 'checked' : ''}><span>${label}</span><b class="amt">${money(v)}</b></label>`).join('')}
+            <label class="rv-opt"><input type="radio" name="rv" value="own" ${opts.length ? '' : 'checked'}><span>自己打</span><input class="amt" data-e="own" inputmode="decimal" placeholder="金額"></label>
+          </div>
+          ${opts.length === 2 ? `<p class="muted dlg-note">損益表的營業收入通常是未稅的。不確定的話，可以上傳 9 月的報表，跟會計師的${sep > 0 ? ` ${fmt(sep)} ` : '數字'}比比看。這次選的，下次會先幫你選好。</p>` : ''}
+          ${d.breakdown.length ? `<table class="rv-bd">${d.breakdown.map(x => `<tr><td>${esc(x.name)}</td><td class="amt">${money(x.amount)}</td></tr>`).join('')}</table>` : ''}`;
+      } else {
+        const zero = d.people.filter(p => !p.amount);
+        if (zero.length) warns.push(['bad', `${zero.map(p => p.name).join('、')} 沒有金額，合計沒算到`]);
+        main = `<table class="rv-bd">${d.people.map(p => `<tr><td>${esc(p.name)}<small>${esc(p.type)}</small></td><td class="amt">${money(p.amount)}</td></tr>`).join('')}
+            <tr class="sum"><td>合計${d.people.length ? ` ${d.people.length} 人` : ''}</td><td class="amt">${money(d.total)}</td></tr></table>
+          <p class="muted dlg-note">只記「應發金額」。勞健保（公司負擔）是另外一行，要另外記。</p>`;
+      }
+      if (old > 0) warns.push(['bad', `${Number(month.slice(5))} 月的${key}現在是 ${money(old)}，寫入會蓋掉`]);
+      setDlg(`<p class="muted dlg-note rp-file">${esc(rep.file.name)}</p>
+        <div class="f grid2"><label class="full">月份${auto && rep.why ? `<small class="rp-why">${esc(rep.why)}</small>` : ''}<input type="month" data-e="month" value="${esc(month.replace('.', '-'))}"></label></div>
+        ${warns.length ? `<ul class="warns">${warns.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>` : ''}
+        ${main}
+        <div class="actions"><button class="big-btn ok-btn" data-dlg="save">寫入${key}</button><button class="big-btn" data-dlg="skip">${reps.length > 1 ? '跳過這份' : '取消'}</button></div>`, {
+        change: e => {
+          if (e.target.dataset.e === 'month') { const m2 = e.target.value.replace('-', '.'); if (isMon(m2)) paint(m2); }
+          if (e.target.dataset.e === 'own') { const r = $('#dlg-body').querySelector('input[name=rv][value=own]'); if (r) r.checked = true; }
+        },
+        skip: () => show(i + 1),
+        save: async btn => {
+          const m2 = dlgVal('month').replace('-', '.');
+          const pick = isRev ? $('#dlg-body').querySelector('input[name=rv]:checked')?.value : '';
+          const amount = !isRev ? d.total : pick === 'own' ? num(dlgVal('own')) : opts.find(o => o[0] === pick)?.[2] ?? null;
+          if (!isMon(m2) || amount === null) { toast('月份和金額都要有'); return; }
+          btn.disabled = true; btn.textContent = '寫入中…';
+          try {
+            if (isRev) {
+              const note = ['POS 營收報表' + (d.from ? `（${d.from}～${d.to || ''}）` : ''), d.gross !== null ? '含稅 ' + fmt(d.gross) : '', d.net !== null ? '未稅 ' + fmt(d.net) : '',
+                ...d.breakdown.map(x => `${x.name} ${fmt(x.amount)}`)].filter(Boolean).join('\n');
+              await callSheet({ action: 'revenue', month: m2, amount, note, file: { data: await blobToB64(rep.file), name: rep.file.name, type: rep.pdf ? 'pdf' : 'csv' } });
+              if (pick !== 'own') store.set('revPick', pick);
+            } else await callSheet({ action: 'salaryFile', month: m2, amount, name: rep.file.name, people: d.people.map(p => ({ name: p.name, amount: p.amount || 0 })) });
+          } catch (e) { btn.disabled = false; btn.textContent = `寫入${key}`; toast('沒寫進去：' + e.message, 4000); return; }
+          wrote[m2 + key] = amount;
+          done.push(`${Number(m2.slice(5))} 月${key} ${money(amount)}`);
+          reloadBooks();
+          if (!$('#dlg').open) return;
+          if (!last) toast(done[done.length - 1] + ' 記好了，看下一份');
+          show(i + 1);
+        },
+      });
+    };
+    paint(rep.month);
+  };
+  show(0);
+}
+
+// ───────── 薪資：從打卡系統帶入（沒給月份就自動挑最近一個算好的月份） ─────────
 async function salaryFlow(month) {
-  openDlg(`帶入 ${Number(month.slice(5))} 月薪資`, busyHtml('讀取打卡系統的月結…'));
+  openDlg(month ? `帶入 ${Number(month.slice(5))} 月薪資` : '帶入薪資', busyHtml('讀取打卡系統的月結…'));
   let j;
-  try { j = await callSheet({ action: 'salary', month }); }
+  try { j = await callSheet({ action: 'salary', month: month || '' }); }
   catch (e) { setDlg(`<p class="bad">${esc(e.message)}</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>`); return; }
+  if (!$('#dlg').open) return;
   if (!j.connected) {
     setDlg(`${j.error ? `<ul class="warns"><li class="bad">${esc(j.error)}</li></ul>` : ''}
-      <p>還沒連到打卡系統。要做兩件事：</p>
-      <ol class="dlg-steps">
-        <li>打開打卡系統的 Google 試算表（打卡那個帳號），按右上角「共用」，加入記帳用的 Google 帳號，權限選「檢視者」。</li>
-        <li>把打卡系統試算表的網址貼在下面。</li>
-      </ol>
+      <p>還沒連到打卡系統。把打卡系統的 Google 試算表網址貼在下面就好，只要貼一次。</p>
+      <p class="muted dlg-note">打卡和記帳要在同一個 Google 帳號；不同帳號的話，要先把打卡的試算表「共用」給記帳的帳號（檢視者就可以）。</p>
       <div class="f"><label>打卡系統試算表的網址<input data-e="link" placeholder="https://docs.google.com/spreadsheets/d/…"></label></div>
       <div class="actions"><button class="big-btn ok-btn" data-dlg="link">連線</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
       link: async btn => {
         const link = dlgVal('link').trim();
         if (!/spreadsheets\/d\//.test(link)) { toast('要貼 Google 試算表的網址'); return; }
         btn.disabled = true; btn.textContent = '連線中…';
-        try { await callSheet({ action: 'salary', month, link }); salaryFlow(month); }
+        try { await callSheet({ action: 'salary', month: month || '', link }); salaryFlow(month); }
         catch (e) { btn.disabled = false; btn.textContent = '連線'; toast(e.message, 4000); }
       },
     });
     return;
   }
-  const m = (books()?.months || []).find(x => x.month === month);
-  const oldSal = m ? parsePL(m.pl).v['薪資'] : 0;
+  const mon = j.month || month;
+  if (!mon) { setDlg('<p>打卡系統還沒有任何月結（每個月 1 號才會算上個月）。</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>'); return; }
+  $('#dlg-title').textContent = `帶入 ${Number(mon.slice(5))} 月薪資`;
+  const list = [...new Set([...(j.months || []), mon])].sort().reverse();
+  const picker = `<div class="f"><label>月份${month ? '' : '<small class="rp-why">最近一個算好的月份</small>'}<select data-e="month">${list.map(m => `<option value="${esc(m)}" ${m === mon ? 'selected' : ''}>${esc(monTxt(m))}</option>`).join('')}</select></label></div>`;
+  const change = e => { if (e.target.dataset.e === 'month') salaryFlow(e.target.value); };
   if (!j.people.length) {
-    setDlg(`<p>打卡系統還沒有 ${Number(month.slice(5))} 月的月結（每個月 1 號才會算上個月）。</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>`);
+    setDlg(`${picker}<p>打卡系統還沒有 ${Number(mon.slice(5))} 月的月結（每個月 1 號才會算上個月）。</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>`, { change });
     return;
   }
-  setDlg(`<table class="rv-bd">${j.people.map(p => `<tr><td>${esc(p.name)}<small>${esc(p.type)}</small></td><td class="amt">${money(p.amount)}</td></tr>`).join('')}
+  const oldSal = plOf(mon, '薪資'), zero = j.people.filter(p => !p.amount);
+  setDlg(`${picker}<table class="rv-bd">${j.people.map(p => `<tr><td>${esc(p.name)}<small>${esc(p.type)}</small></td><td class="amt">${money(p.amount)}</td></tr>`).join('')}
       <tr class="sum"><td>合計 ${j.people.length} 人</td><td class="amt">${money(j.total)}</td></tr></table>
     <ul class="warns">
+      ${zero.length ? `<li class="bad">${esc(zero.map(p => p.name).join('、'))} 沒有金額，合計沒算到</li>` : ''}
+      ${mon >= ymOf(new Date()) ? '<li>這個月還沒過完，數字還會變</li>' : ''}
       ${j.approved ? `<li class="ok-li">老闆已經確認（${esc(j.approved.by)} ${esc(j.approved.at)}）</li>` : '<li>老闆還沒確認這個月的薪資，數字之後可能會改</li>'}
       ${oldSal > 0 ? `<li class="bad">損益表的薪資現在是 ${money(oldSal)}，寫入會蓋掉</li>` : ''}
     </ul>
     <p class="muted dlg-note">只帶入「應發金額」。勞健保（公司負擔）是另外一行，要另外記。</p>
     <div class="actions"><button class="big-btn ok-btn" data-dlg="save">寫入薪資 ${money(j.total)}</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
+    change,
     save: async btn => {
       btn.disabled = true; btn.textContent = '寫入中…';
       try {
-        await callSheet({ action: 'salary', month, write: true });
-        closeDlg(); toast(`${Number(month.slice(5))} 月薪資記好了：${money(j.total)}`, 3500);
-        await loadBooks(true);
+        await callSheet({ action: 'salary', month: mon, write: true });
+        closeDlg(); toast(`${Number(mon.slice(5))} 月薪資記好了：${money(j.total)}`, 3500);
+        reloadBooks();
       } catch (e) { btn.disabled = false; btn.textContent = `寫入薪資 ${money(j.total)}`; toast('沒寫進去：' + e.message, 4000); }
     },
   });
@@ -1670,10 +1886,11 @@ async function mockRead(it) {
     handwritten: it && it.hint ? '（示範）照你的提醒讀：' + it.hint : '空瓶退 10 個×2 元＝20 元，總計沒扣', category: '酒水飲料',
   };
 }
-async function mockRevenue(month) {
+async function mockReport(name) {
   await new Promise(r => setTimeout(r, 1200));
-  return { month, period_from: month.replace('.', '-') + '-01', period_to: lastDayOf(month), gross_sales: 537600, net_sales: 512000, tax: 25600,
-    breakdown: [{ name: '現金', amount: 301200 }, { name: '信用卡', amount: 160400 }, { name: 'Ubereats', amount: 76000 }], uncertain: [] };
+  const f = nameMonth(name), month = f ? (f.y ? `${f.y}.${pad2(f.m)}` : guessYear(f.m)) : prevMonth();
+  return { kind: 'revenue', month, period_from: month.replace('.', '-') + '-01', period_to: lastDayOf(month), gross_sales: 537600, net_sales: 512000, tax: 25600,
+    breakdown: [{ name: '現金', amount: 301200 }, { name: '信用卡', amount: 160400 }, { name: 'Ubereats', amount: 76000 }], people: [], salary_total: null, uncertain: [] };
 }
 const MOCK_SLIPS = [
   ['2026-10-03', '範例海產行', '海鮮', 18600, '• 白蝦 2 公斤　$1,400\n• 透抽 3 公斤　$2,100\n• 鮭魚切片 5 公斤　$15,100\n總計 $18,600（含稅）'],
@@ -1738,14 +1955,16 @@ async function mockSheet(body) {
   }
   if (body.action === 'statement') { m.stmts[body.month + '|' + body.vendor] = body.amount; return done({ ok: true }); }
   if (body.action === 'revenue') { m.rev[body.month] = body.amount; return done({ ok: true }); }
+  if (body.action === 'salaryFile') { m.sal[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'photo') return { ok: true, mime: 'image/jpeg', data: '' };
   if (body.action === 'salary') {
     if (body.link) m.salaryLink = body.link;
     if (!m.salaryLink) return done({ ok: true, connected: false });
     const people = [{ name: '範例甲', type: '月薪', amount: 36000 }, { name: '範例乙', type: '月薪', amount: 33000 }, { name: '範例丙', type: '時薪', amount: 18450 }];
     const total = people.reduce((a, p) => a + p.amount, 0);
-    if (body.write) m.sal[body.month] = total;
-    return done({ ok: true, connected: true, people, total, approved: body.month < ymOf(new Date()) ? { by: '老闆', at: '12/03 10:00' } : null, written: !!body.write });
+    const month = body.month || prevMonth();
+    if (body.write) m.sal[month] = total;
+    return done({ ok: true, connected: true, month, months: [prevMonth()], people, total, approved: month < ymOf(new Date()) ? { by: '老闆', at: '12/03 10:00' } : null, written: !!body.write });
   }
   if (body.action === 'export') return { ok: true, folder: '#', pdf: '#', csv: '#', photos: 6, slips: m.recorded.filter(r => r.month === body.month).length };
   return { ok: false, error: '不認得的動作：' + body.action };
@@ -1813,7 +2032,7 @@ async function boot() {
     const mon = bk.month;
     if (b.hasAttribute('data-slip-edit')) { e.preventDefault(); editSlip(b.dataset.m, b.dataset.row); return; }
     if (b.hasAttribute('data-slip-del')) { e.preventDefault(); deleteSlip(b.dataset.m, b.dataset.row); return; }
-    if (b.dataset.tool === 'revenue') revenueFlow(mon);
+    if (b.dataset.tool === 'revenue') pickReportFiles(mon);
     if (b.dataset.tool === 'salary') salaryFlow(mon);
     if (b.dataset.tool === 'export') exportFlow(mon);
     if (b.dataset.rr) { const m = (books()?.months || []).find(x => x.month === mon); if (m) rereadMonth(m, b.dataset.rr === 'flagged'); }
@@ -1830,6 +2049,7 @@ async function boot() {
     if (act === 'close') { closeDlg(); return; }
     if (dlgHandlers[act]) dlgHandlers[act](b);
   });
+  $('#dlg').addEventListener('change', e => { if (dlgHandlers.change) dlgHandlers.change(e); });
   // 有網路了：等網路的單據接著讀、排隊的接著寫
   window.addEventListener('online', () => {
     let n = 0;
@@ -1840,6 +2060,8 @@ async function boot() {
   $('#btn-settings').onclick = () => go('settings');
   $('#card-review').onclick = () => go('review');
   $('#card-write').onclick = () => go('write');
+  $('#btn-report').onclick = () => pickReportFiles();
+  $('#btn-salary').onclick = () => salaryFlow();
   $('#btn-do-write').onclick = () => doWrite(false);
   $('#btn-save').onclick = saveSettings;
   $('#btn-clear-written').onclick = () => { if (confirm('清掉手機上「最近寫入」的紀錄？（試算表不受影響）')) { store.set('history', []); toast('清掉了'); } };
