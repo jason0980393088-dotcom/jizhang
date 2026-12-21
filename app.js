@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.3.1';
+const VER = '1.4.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -204,11 +204,12 @@ async function fileHash(f) {
 let addChain = Promise.resolve();
 function addFiles(files) {
   const list = [...files];
-  addChain = addChain.then(() => addFilesNow(list)).catch(e => toast('加照片失敗：' + e.message));
+  const hint = $('#in-hint').value.trim();
+  addChain = addChain.then(() => addFilesNow(list, hint)).catch(e => toast('加照片失敗：' + e.message));
   return addChain;
 }
 
-async function addFilesNow(files) {
+async function addFilesNow(files, hint) {
   const list = files.filter(f => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png)$/i.test(f.name));
   if (!list.length) return;
   // 同一張照片選第二次：讀之前就擋掉（不花讀取費）
@@ -223,13 +224,14 @@ async function addFilesNow(files) {
       if (hash) { seen.add(hash); addingHashes.add(hash); }
       const photo = await compress(f).finally(() => addingHashes.delete(hash));
       added++;
-      const it = { id: crypto.randomUUID(), created: Date.now(), status: 'reading', photo, data: null, notes: '', model: cfg().model, hash, name: f.name || '' };
+      const it = { id: crypto.randomUUID(), created: Date.now(), status: 'reading', photo, data: null, notes: '', model: cfg().model, hash, name: f.name || '', hint: hint || '' };
       items.set(it.id, it);
       await save(it);
       readQueue.push(it.id);
     } catch (e) { toast('有一張照片打不開：' + e.message); }
   }
-  toast(added ? `加入 ${added} 張，開始讀取…${dup ? `（${dup} 張之前加過了，跳過）` : ''}` : `這 ${dup} 張照片之前都加過了，沒有再加`, 3500);
+  if (added && hint && $('#in-hint').value.trim() === hint) { $('#in-hint').value = ''; store.set('hintDraft', ''); }
+  toast(added ? `加入 ${added} 張，${hint ? '附上你打的提醒，' : ''}開始讀取…${dup ? `（${dup} 張之前加過了，跳過）` : ''}` : `這 ${dup} 張照片之前都加過了，沒有再加`, 3500);
   pumpReads();
   renderHome();
   if (location.hash === '#review') renderReview();
@@ -308,6 +310,7 @@ ${cats().map(c => `  - ${c}${CAT_HINT[c] ? '：' + CAT_HINT[c] : ''}`).join('\n'
 - 對帳單（廠商月底寄來、列出好幾張單的總表）：doc_type 填「對帳單」，statement_lines 逐列列出上面每一張單的日期、單號、金額；period_from／period_to 填對帳期間（YYYY-MM-DD）；total 填這期應付的總額；date 填對帳單開立日期；items 給空陣列。
 - 不是對帳單的單據：statement_lines 給空陣列，period_from／period_to 填 null。
 - 照片如果不是單據，doc_type 填「其他」，並在 uncertain 說明。
+- 使用者有時會附上「使用者的提醒」，用來解釋手寫文字或說明要注意的事。以提醒為準來判讀手寫和看不清楚的地方；提醒說金額要扣掉、加上或更正時，total 填照提醒算好的金額，並在 handwritten 用一句話寫清楚原本多少、改成多少、為什麼。提醒跟這張照片無關就不要套用。提醒跟單據明顯衝突時，在 uncertain 說明。
 
 已知廠商：
 ${vlist}`;
@@ -341,6 +344,7 @@ function errText(e) {
 
 async function readSlip(it, model) {
   it.status = 'reading'; it.error = ''; it.model = model || it.model || cfg().model;
+  if (it.data && it.notes === defaultNotes(it.data)) it.notes = ''; // 自動帶的備註，重讀後要換新的
   save(it); refresh(it);
   try {
     if (!cfg().key) throw new Error('還沒設定 Claude 金鑰（右上角齒輪）');
@@ -357,11 +361,11 @@ async function readSlip(it, model) {
 }
 
 async function claudeRead(it) {
-  return claudeReadImage(await blobToB64(it.photo), 'image/jpeg', it.model);
+  return claudeReadImage(await blobToB64(it.photo), 'image/jpeg', it.model, it.hint);
 }
 
 /** 讀一張單據照片（base64）→ JSON */
-async function claudeReadImage(b64, mime, model) {
+async function claudeReadImage(b64, mime, model, hint) {
   const res = await client().beta.messages.create({
     model,
     max_tokens: 16000,
@@ -373,7 +377,7 @@ async function claudeReadImage(b64, mime, model) {
       role: 'user',
       content: [
         { type: 'image', source: { type: 'base64', media_type: mime || 'image/jpeg', data: b64 } },
-        { type: 'text', text: '請讀這張單據。' },
+        { type: 'text', text: '請讀這張單據。' + (hint && hint.trim() ? `\n\n使用者的提醒：\n${hint.trim()}` : '') },
       ],
     }],
   });
@@ -517,6 +521,15 @@ function refresh(it) {
 
 const STATUS = { reading: ['reading', '讀取中…'], waiting: ['reading', '等網路'], ready: ['ready', '請確認'], error: ['error', '讀取失敗'], confirmed: ['confirmed', '已確認'] };
 
+/** 確認頁：打字告訴 Claude 再讀一次 */
+function tellBox(it) {
+  const opus = (it.model || '').includes('opus');
+  return `<details class="tell" ${it.hint ? 'open' : ''}><summary>讀錯了？打字告訴 Claude 再讀一次</summary>
+    <textarea data-field="hint" rows="2" maxlength="500" aria-label="要提醒 Claude 的事" placeholder="例如：手寫的 20 是退瓶的錢，總計要扣掉">${esc(it.hint || '')}</textarea>
+    <div class="tell-btns"><button class="small-btn" data-act="reread">重讀（約 NT$${opus ? 1.5 : 0.5}）</button>${opus ? '' : '<button class="small-btn" data-act="reread-opus">用 Opus 重讀，比較準（約 NT$1.5）</button>'}</div>
+    <p class="tell-note">重讀會換掉你在這張改過的內容。</p></details>`;
+}
+
 function slideEl(it) {
   const el = document.createElement('article');
   el.className = 'slide';
@@ -534,6 +547,7 @@ function slideEl(it) {
     body = statementBody(it);
   } else if (it.status === 'error' || !d) {
     body += `<ul class="warns"><li class="bad">${esc(it.error || '還沒讀')}</li></ul>
+      <div class="f"><label>要提醒 Claude 的事（可以不填）<textarea data-field="hint" rows="2" maxlength="500">${esc(it.hint || '')}</textarea></label></div>
       <div class="actions"><button class="big-btn" data-act="reread">重讀</button><button class="big-btn del-btn" data-act="delete">不要</button></div>`;
   } else {
     const dis = locked ? 'disabled' : '';
@@ -566,8 +580,7 @@ function slideEl(it) {
       <div class="f"><label>備註（會寫進試算表）<textarea data-field="notes" ${dis}>${esc(it.notes || defaultNotes(d))}</textarea></label></div>
       <div class="actions">${locked
         ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
-        : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>
-           <button class="link-btn full" data-act="reread-opus">讀錯太多？用 Opus 重讀這張（約 NT$1.5）</button>`}</div>`;
+        : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>${locked ? '' : tellBox(it)}`;
   }
   el.innerHTML = `<img class="photo" alt="單據照片" src="${photoUrl(it)}">
     <div class="body">${body}${it.model && d ? `<p class="muted" style="font-size:.75rem;margin:8px 0 0">由 ${it.model.includes('opus') ? 'Opus' : 'Sonnet'} 讀取</p>` : ''}</div>`;
@@ -634,7 +647,7 @@ function statementBody(it) {
       <button class="big-btn ok-btn" data-act="stmt-save">記下對帳單金額</button><button class="big-btn del-btn" data-act="delete">不要</button>
       <button class="link-btn full" data-act="stmt-refresh">重新比對（抓最新的帳）</button>
     </div>
-    <p class="muted" style="font-size:.8rem">對帳單不會變成一張單據，只會把總額記在試算表「進貨（照廠商）」這家的「對帳單金額」，照片也會存起來。漏拍的單請另外拍進來。</p>`;
+    <p class="muted" style="font-size:.8rem">對帳單不會變成一張單據，只會把總額記在試算表「進貨（照廠商）」這家的「對帳單金額」，照片也會存起來。漏拍的單請另外拍進來。</p>${tellBox(it)}`;
 }
 
 async function saveStatement(it) {
@@ -673,7 +686,9 @@ function updateChecks(it, el) {
 let saveTimer;
 function onEdit(e) {
   const it = slideOf(e.target);
-  if (!it || !it.data) return;
+  if (!it) return;
+  if (e.target.dataset.field === 'hint') { it.hint = e.target.value; if (e.type === 'change') save(it); return; } // 沒讀成功的單也可以打
+  if (!it.data) return;
   const t = e.target, d = it.data;
   if (t.dataset.sfield) {
     if (t.dataset.sfield === 'vendor') d.vendor = t.value.trim();
@@ -1652,7 +1667,7 @@ async function mockRead(it) {
       { name: '啤酒 610ml/12入', qty: 1, unit: '箱', unit_price: 890, amount: 890 },
       { name: '空桶', qty: 1, unit: '桶', unit_price: 0, amount: 0 },
     ], subtotal: 1060, total: 1060,
-    handwritten: '空瓶退 10 個×2 元＝20 元，總計沒扣', category: '酒水飲料',
+    handwritten: it && it.hint ? '（示範）照你的提醒讀：' + it.hint : '空瓶退 10 個×2 元＝20 元，總計沒扣', category: '酒水飲料',
   };
 }
 async function mockRevenue(month) {
@@ -1831,6 +1846,8 @@ async function boot() {
   for (const id of ['#in-camera', '#in-album']) {
     $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
   }
+  $('#in-hint').value = store.get('hintDraft', '');
+  $('#in-hint').oninput = e => store.set('hintDraft', e.target.value); // 開相機時頁面可能重載，打的字先存著
   const slides = $('#slides');
   slides.addEventListener('input', onEdit);
   slides.addEventListener('change', onEdit);

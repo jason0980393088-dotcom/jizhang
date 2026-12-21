@@ -45,6 +45,10 @@
       從相簿選照片（可以一次選很多張）
       <input type="file" accept="image/*" multiple id="in-album" hidden>
     </label>
+    <label class="tell-home">要提醒 Claude 的事（可以不填）
+      <textarea id="in-hint" rows="2" maxlength="500" placeholder="例如：手寫的 20 是退瓶的錢，總計要扣掉"></textarea>
+      <small>先打好再拍。只用在下一次拍（或選）的照片，加進去後會自動清空。</small>
+    </label>
 
     <div class="tally">
       <button id="card-review">
