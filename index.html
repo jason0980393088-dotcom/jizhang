@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#17324D" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#14304A" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#233E7E" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1227" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -24,6 +24,7 @@
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-album" viewBox="0 0 24 24"><path d="M5 6.5h14v12H5zM8 3.8h8M5.5 16l4-4 3.2 3 2.3-2.2 4 3.7M15 9.8h.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.8l7 2.6v5.2c0 4.2-2.9 7.2-7 8.7-4.1-1.5-7-4.5-7-8.7V6.4zM12 8.6v6.4M8.8 11.8h6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.8h7l4 4v12.4h-11zM13.2 4v4.1h4.1M9.3 12.5h5.4M9.3 15.8h5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.5V5m0 0L8 9m4-4l4 4M5 15.5V19h14v-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-pay" viewBox="0 0 24 24"><path d="M3.5 7h17v10h-17zM12 14.2a2.2 2.2 0 100-4.4 2.2 2.2 0 000 4.4zM6.5 10v.01M17.5 14v.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -38,46 +39,36 @@
   <button class="icon-btn" id="btn-back" hidden aria-label="回上一頁"><svg><use href="#i-back"/></svg></button>
   <h1 id="title">記帳</h1>
   <button class="icon-btn" id="btn-settings" aria-label="設定"><svg><use href="#i-gear"/></svg></button>
-  <div class="noren" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
 </header>
 
 <main>
   <!-- 記帳（首頁） -->
   <section id="page-home" class="page">
-    <div class="hero">
-      <div class="hero-in">
-        <p class="conn" id="conn-status">尚未連線</p>
-        <div class="hero-month" id="month-box"></div>
-        <div class="hero-act">
-          <div class="shoot-row">
-            <label class="shoot">
-              <svg class="shoot-icon" aria-hidden="true"><use href="#i-cam"/></svg>
-              <span class="shoot-text">拍單據</span>
-              <span class="shoot-sub">自動讀出內容</span>
-              <input type="file" accept="image/*" capture="environment" id="in-camera" hidden>
-            </label>
-            <label class="album">
-              <svg aria-hidden="true"><use href="#i-album"/></svg>
-              相簿
-              <input type="file" accept="image/*" multiple id="in-album" aria-label="從相簿選照片，可以一次選很多張" hidden>
-            </label>
-            <label class="album">
-              <svg aria-hidden="true"><use href="#i-file"/></svg>
-              選檔案
-              <input type="file" accept="image/*,.csv,.pdf,text/csv,text/comma-separated-values,application/pdf,application/vnd.ms-excel,text/plain" multiple id="in-file" aria-label="選檔案，照片、CSV、PDF 都可以，會自動分辨" hidden>
-            </label>
-          </div>
-          <label class="tell-home">先跟 Claude 說（可以不填）
-            <textarea id="in-hint" rows="1" maxlength="500" placeholder="例如：手寫的 20 是退瓶的錢"></textarea>
-            <small>打好再拍，只用在下一次拍或選的照片。</small>
-          </label>
-        </div>
-      </div>
-      <div class="noren" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-    </div>
+    <p class="conn" id="conn-status">尚未連線</p>
+    <button class="month" id="month-box" aria-label="看這個月的單據"></button>
 
     <div class="home-grid">
       <div>
+        <div class="shoot-row">
+          <label class="shoot">
+            <svg class="shoot-icon" aria-hidden="true"><use href="#i-cam"/></svg>
+            <span class="shoot-text">拍單據</span>
+            <input type="file" accept="image/*" capture="environment" id="in-camera" hidden>
+          </label>
+          <label class="album">
+            <svg aria-hidden="true"><use href="#i-album"/></svg>
+            相簿
+            <input type="file" accept="image/*" multiple id="in-album" aria-label="從相簿選照片，可以一次選很多張" hidden>
+          </label>
+          <label class="album">
+            <svg aria-hidden="true"><use href="#i-file"/></svg>
+            選檔案
+            <input type="file" accept="image/*,.csv,.pdf,text/csv,text/comma-separated-values,application/pdf,application/vnd.ms-excel,text/plain" multiple id="in-file" aria-label="選檔案，照片、CSV、PDF 都可以，會自動分辨" hidden>
+          </label>
+        </div>
+        <label class="tell-home">先跟 Claude 說<small>可以不填，只用在下一次拍的</small>
+          <textarea id="in-hint" rows="1" maxlength="500" placeholder="例如：手寫的 20 是退瓶的錢"></textarea>
+        </label>
         <div class="tally">
           <button id="card-review">
             <span class="tally-n"><b id="n-review">0</b> 張</span>
@@ -91,14 +82,14 @@
             <small id="n-write-hint">確認好的在這裡等寫入</small>
           </button>
         </div>
-
-        <h2 class="sub">每個月</h2>
-        <div class="group">
-          <button class="row-btn" id="btn-report"><span class="row-ic"><svg aria-hidden="true"><use href="#i-upload"/></svg></span><span><span class="row-t">上傳營收、薪資檔</span><span class="row-s" id="report-s"></span></span><svg class="chev" aria-hidden="true"><use href="#i-next"/></svg></button>
-          <button class="row-btn" id="btn-salary"><span class="row-ic"><svg aria-hidden="true"><use href="#i-pay"/></svg></span><span><span class="row-t">帶入打卡薪資</span><span class="row-s" id="salary-s"></span></span><svg class="chev" aria-hidden="true"><use href="#i-next"/></svg></button>
-        </div>
       </div>
       <div>
+        <h2 class="sub">每個月要記的</h2>
+        <div class="strips">
+          <button class="strip" id="btn-report" aria-describedby="report-s"><span class="strip-t">營收</span><span class="strip-s" id="report-s"></span></button>
+          <button class="strip" id="btn-salary" aria-describedby="salary-s"><span class="strip-t">薪資</span><span class="strip-s" id="salary-s"></span></button>
+          <button class="strip" id="btn-insurance" aria-describedby="insurance-s"><span class="strip-t">勞健保</span><span class="strip-s" id="insurance-s"></span></button>
+        </div>
         <div id="remind-box"></div>
         <h2 class="sub">最近寫入</h2>
         <ul class="history" id="history"><li class="muted">還沒有</li></ul>

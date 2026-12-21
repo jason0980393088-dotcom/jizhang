@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.6.0';
+const VER = '1.7.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -108,6 +108,7 @@ const go = p => { if (location.hash === '#' + p) route(); else location.hash = p
 
 function toast(msg, ms = 2600) {
   const t = $('#toast');
+  ($('#dlg').open ? $('#dlg') : document.body).append(t); // 對話框開著時要放進去，不然會被蓋住
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
 }
@@ -115,6 +116,34 @@ function toast(msg, ms = 2600) {
 // ───────── 首頁 ─────────
 const pending = () => [...items.values()].filter(it => ['reading', 'waiting', 'ready', 'error'].includes(it.status));
 const confirmed = () => [...items.values()].filter(it => it.status === 'confirmed');
+
+/** 這個月畫成一條秋刀魚：一根魚骨一天，越長那天進貨越多；分上旬、中旬、下旬 */
+function monthFish(rows, now, total) {
+  const today = now.getDate(), days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const sum = Array(days + 1).fill(0);
+  rows.forEach(r => { const d = Number(String(normDate(r.date)).slice(8)); if (d >= 1 && d <= days) sum[d] += num(r.amount) || 0; });
+  const max = Math.max(...sum, 1), x = d => +(68 + (d - 1) * 8.3).toFixed(1);
+  let bones = '';
+  for (let d = 1; d <= days; d++) {
+    const h = sum[d] > 0 ? +(5 + 14 * sum[d] / max).toFixed(1) : 0;
+    if (h) bones += `<path class="bone" style="--d:${d}" d="M${x(d)} 42l4 ${-h}M${x(d)} 42l4 ${h}"/>`;
+    else if (d <= today) bones += `<path class="none" d="M${x(d) + 1} 39.5v5"/>`;
+  }
+  const ten = [['上旬', 1, 10], ['中旬', 11, 20], ['下旬', 21, days]].map(([t, a, b]) => {
+    const v = sum.slice(a, b + 1).reduce((p, c) => p + c, 0);
+    return `<span class="${today >= a && today <= b ? 'now' : ''}"><b>${t}</b>${today < a ? '還沒到' : v ? money(v) : '沒有'}</span>`;
+  }).join('');
+  const name = '一二三四五六七八九十'[now.getMonth()] || ['十一', '十二'][now.getMonth() - 10];
+  return `<span class="mo"><strong>${name}月</strong><span class="mo-sum">進貨 <b class="amt">${money(total)}</b><small>${rows.length ? `${rows.length} 張單據` : '還沒有單據'}</small></span></span>
+    <span class="fish"><svg viewBox="0 0 360 84" aria-hidden="true">
+      <path class="body" d="M7 46C20 37 38 21 66 20L302 20C318 21 328 33 335 39L354 22C349 35 349 49 354 62L335 46C327 55 317 63 302 64L66 64C42 63 24 55 7 46Z"/>
+      <path class="wash" d="M66 57H303M286 20l10-7 5 7M286 64l10 7 5-7M151.5 26v32M234.5 26v32"/>
+      <path class="line" d="M7 46L22 47M57 22C63 34 63 50 57 62"/>
+      <circle class="line" cx="37" cy="38" r="5"/><circle class="dot" cx="37" cy="38" r="1.9"/>
+      <path class="wash" d="M68 42H328"/><path class="line" d="M64 42H${x(today)}"/>${bones}
+      <circle class="today" cx="${x(today)}" cy="42" r="3.6"/>
+    </svg><span class="ten">${ten}</span></span>`;
+}
 
 function renderHome() {
   const p = pending();
@@ -126,10 +155,10 @@ function renderHome() {
   setNum($('#n-confirmed'), c);
   const th = p.filter(it => it.photo).slice(-3), sig = th.map(it => it.id).join();
   if ($('#thumbs').dataset.sig !== sig) { $('#thumbs').dataset.sig = sig; $('#thumbs').innerHTML = th.map(it => `<img alt="" src="${photoUrl(it)}">`).join(''); }
-  for (const [id, key, txt] of [['#report-s', '營業收入', 'CSV、PDF，可以一次選好幾份'], ['#salary-s', '薪資', '自動挑最近一個月']]) {
-    const miss = missingMonths(key), el = $(id);
-    el.textContent = miss.length ? `還缺 ${miss.map(m => Number(m.slice(5))).join('、')} 月` : txt;
-    el.classList.toggle('need', miss.length > 0);
+  for (const [id, key] of [['#report-s', '營業收入'], ['#salary-s', '薪資'], ['#insurance-s', INS]]) {
+    const miss = missingMonths(key), el = $(id), up = ymOf(new Date()) > FIRST_NEW && books();
+    el.innerHTML = miss.length ? `缺 ${miss.map(m => Number(m.slice(5))).join('、')} 月` : up ? `${icon('ok')}記到 ${Number(prevMonth().slice(5))} 月` : '';
+    el.closest('.strip').classList.toggle('done', !miss.length && !!up);
   }
   $('#card-write').classList.toggle('has', c > 0);
   $('#n-write-hint').textContent = c ? (store.get('writeQueued', false) ? '排隊中：有網路會自動寫入' : '按這裡寫入試算表') : '確認好的在這裡等寫入';
@@ -145,9 +174,9 @@ function renderHome() {
     const m = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}`;
     const rows = info.recorded.filter(r => r.month === m);
     const total = rows.reduce((a, r) => a + (num(r.amount) || 0), 0);
-    const html = `<span class="hm-label">${now.getMonth() + 1} 月已經記的單據</span><span class="hm-num amt">${money(total)}</span><span class="hm-sub">${rows.length} 張</span>`;
-    if (box.innerHTML !== html) box.innerHTML = html;
-  } else box.innerHTML = '';
+    const html = monthFish(rows, now, total);
+    if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
+  } else { box.innerHTML = ''; box.dataset.sig = ''; }
 
   const h = store.get('history', []);
   $('#history').innerHTML = h.length
@@ -1032,6 +1061,7 @@ function renderPL(m, shop) {
     <div class="pl-side"><div class="tools">
       <button class="small-btn" data-tool="revenue">${icon('upload')}${hasRev ? '更新' : '上傳'}營收檔</button>
       <button class="small-btn" data-tool="salary">${icon('pay')}帶入薪資</button>
+      <button class="small-btn" data-tool="insurance">${icon('shield')}記勞健保</button>
       <button class="small-btn" data-tool="export">${icon('share')}匯出給會計</button>
     </div>`;
   if (hasRev) {
@@ -1169,10 +1199,10 @@ function reminders(onlyMonth) {
     const v = m ? parsePL(m.pl).v : {};
     const past = T < cur;
     if ((past && (T !== prev || day >= 3)) || (onlyMonth && past)) {
-      if (!(v['營業收入'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的營業收入還沒上傳（首頁按「上傳營收、薪資檔」）`]);
+      if (!(v['營業收入'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的營業收入還沒上傳（首頁按「營收」）`]);
     }
     if ((past && (T !== prev || day >= 8)) || (onlyMonth && past)) {
-      if (!(v['薪資'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的薪資還沒帶入（首頁按「帶入打卡薪資」）`]);
+      if (!(v['薪資'] > 0)) out.push(['bad', `${Number(T.slice(5))} 月的薪資還沒帶入（首頁按「薪資」）`]);
     }
   }
   return out;
@@ -1714,7 +1744,7 @@ async function reportFlow(files, fallback) {
         if (zero.length) warns.push(['bad', `${zero.map(p => p.name).join('、')} 沒有金額，合計沒算到`]);
         main = `<table class="rv-bd">${d.people.map(p => `<tr><td>${esc(p.name)}<small>${esc(p.type)}</small></td><td class="amt">${money(p.amount)}</td></tr>`).join('')}
             <tr class="sum"><td>合計${d.people.length ? ` ${d.people.length} 人` : ''}</td><td class="amt">${money(d.total)}</td></tr></table>
-          <p class="muted dlg-note">只記「應發金額」。勞健保（公司負擔）是另外一行，要另外記。</p>`;
+          <p class="muted dlg-note">只記「應發金額」。勞健保在首頁另外記。</p>`;
       }
       if (old > 0) warns.push(['bad', `${Number(month.slice(5))} 月的${key}現在是 ${money(old)}，寫入會蓋掉`]);
       setDlg(`<p class="muted dlg-note rp-file">${esc(rep.file.name)}</p>
@@ -1797,7 +1827,7 @@ async function salaryFlow(month) {
       ${j.approved ? `<li class="ok-li">老闆已經確認（${esc(j.approved.by)} ${esc(j.approved.at)}）</li>` : '<li>老闆還沒確認這個月的薪資，數字之後可能會改</li>'}
       ${oldSal > 0 ? `<li class="bad">損益表的薪資現在是 ${money(oldSal)}，寫入會蓋掉</li>` : ''}
     </ul>
-    <p class="muted dlg-note">只帶入「應發金額」。勞健保（公司負擔）是另外一行，要另外記。</p>
+    <p class="muted dlg-note">只帶入「應發金額」。勞健保在首頁另外記。</p>
     <div class="actions"><button class="big-btn ok-btn" data-dlg="save">寫入薪資 ${money(j.total)}</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
     change,
     save: async btn => {
@@ -1809,6 +1839,61 @@ async function salaryFlow(month) {
       } catch (e) { btn.disabled = false; btn.textContent = `寫入薪資 ${money(j.total)}`; toast('沒寫進去：' + e.message, 4000); }
     },
   });
+}
+
+// ───────── 勞健保：打繳款單上的金額 ─────────
+const INS = '勞健保（公司負擔）';
+const INS_PARTS = [['labor', '勞保'], ['health', '健保'], ['pension', '勞退'], ['self', '員工自己付的']];
+/** 那個月記了多少：手打的、拍單據的分開 */
+function insNow(month) {
+  const m = (books()?.months || []).find(x => x.month === month);
+  const row = m && (m.pl || []).find(x => x[1] === INS), ss = m ? m.slips.filter(s => s.category === INS) : [];
+  const adds = !row || (row[3] !== null && row[3] !== undefined); // 舊月份只放一個數字，不加單據
+  return { typed: row ? Number(adds ? row[3] : row[2]) || 0 : 0, slips: adds ? ss.reduce((a, s) => a + s.amount, 0) : 0, n: adds ? ss.length : 0 };
+}
+
+function insuranceFlow(month) {
+  month = month || missingMonths(INS).pop() || prevMonth();
+  const last = store.get('insLast', null);
+  const field = ([k, t]) => `<label>${t}${k === 'self' ? '<small class="in-l">從薪水扣掉的</small>' : ''}<input data-e="${k}" inputmode="numeric" autocomplete="off" placeholder="0"></label>`;
+  const read = () => Object.fromEntries(INS_PARTS.map(([k]) => [k, num(dlgVal(k)) || 0]));
+  const sum = p => p.labor + p.health + p.pension - p.self;
+  const paint = () => {
+    const m = dlgVal('month').replace('-', '.'), p = read(), t = sum(p), any = INS_PARTS.some(([k]) => p[k]);
+    const now = isMon(m) ? insNow(m) : { typed: 0, slips: 0, n: 0 }, w = [];
+    if (t < 0) w.push(['bad', '員工自己付的比繳款單還多，請看一下有沒有打反']);
+    if (now.typed > 0) w.push(['bad', `${Number(m.slice(5))} 月的勞健保現在是 ${money(now.typed)}，寫入會蓋掉`]);
+    if (now.n) w.push(['', `這個月拍過 ${now.n} 張勞健保的單據，共 ${money(now.slips)}。這裡打的會再加上去，同一筆不要算兩次`]);
+    $('#ins-sum').textContent = money(Math.max(0, t));
+    $('#ins-warn').innerHTML = w.map(([c, x]) => `<li class="${c}">${esc(x)}</li>`).join('');
+    $('#ins-again')?.toggleAttribute('hidden', any);
+    const b = $('#dlg-body').querySelector('[data-dlg=save]');
+    b.disabled = !(t > 0) || !isMon(m);
+    b.textContent = t > 0 ? `寫入勞健保 ${money(t)}` : '寫入勞健保';
+  };
+  openDlg('記勞健保', `<div class="f grid2">
+      <label class="full">哪個月的保費<input type="month" data-e="month" value="${month.replace('.', '-')}"></label>
+      ${INS_PARTS.map(field).join('')}
+    </div>
+    ${last ? `<button class="small-btn full-btn" id="ins-again" data-dlg="again">跟上次一樣（公司負擔 ${money(sum(last))}）</button>` : ''}
+    <p class="ins-total"><span>公司負擔</span><b class="amt" id="ins-sum">$0</b></p>
+    <ul class="warns" id="ins-warn"></ul>
+    <p class="muted dlg-note">照三張繳款單的總額打。單子上包含員工自己付的那份，薪資已經算過了，所以要扣掉。</p>
+    <div class="actions"><button class="big-btn ok-btn" data-dlg="save" disabled>寫入勞健保</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
+    input: paint, change: paint,
+    again: () => { INS_PARTS.forEach(([k]) => { $(`#dlg-body [data-e=${k}]`).value = last[k] || ''; }); paint(); },
+    save: async btn => {
+      const m = dlgVal('month').replace('-', '.'), p = read(), t = sum(p);
+      btn.disabled = true; btn.textContent = '寫入中…';
+      try {
+        await callSheet({ action: 'insurance', month: m, amount: t, parts: INS_PARTS.map(([k, name]) => ({ name, amount: k === 'self' ? -p[k] : p[k] })) });
+        store.set('insLast', p);
+        closeDlg(); toast(`${Number(m.slice(5))} 月勞健保記好了：${money(t)}`, 3500);
+        reloadBooks();
+      } catch (e) { paint(); toast('沒寫進去：' + e.message, 4000); }
+    },
+  });
+  paint();
 }
 
 // ───────── 匯出給會計 ─────────
@@ -1999,6 +2084,7 @@ async function mockSheet(body) {
   if (body.action === 'statement') { m.stmts[body.month + '|' + body.vendor] = body.amount; return done({ ok: true }); }
   if (body.action === 'revenue') { m.rev[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'salaryFile') { m.sal[body.month] = body.amount; return done({ ok: true }); }
+  if (body.action === 'insurance') { (m.ins = m.ins || {})[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'photo') return { ok: true, mime: 'image/jpeg', data: '' };
   if (body.action === 'salary') {
     if (body.link) m.salaryLink = body.link;
@@ -2028,6 +2114,7 @@ function mockBooks(db) {
   if (!base[thisM]) base[thisM] = { 營業收入: 0 };
   Object.entries(db.rev || {}).forEach(([k, v]) => { (base[k] = base[k] || {}).營業收入 = v; });
   Object.entries(db.sal || {}).forEach(([k, v]) => { (base[k] = base[k] || {}).薪資 = v; });
+  Object.entries(db.ins || {}).forEach(([k, v]) => { (base[k] = base[k] || {})[INS] = v; });
   const months0 = Object.keys(base).sort();
   const seen = {};
   slips.forEach(s => { (seen[s.vendor] = seen[s.vendor] || new Set()).add(s.month); });
@@ -2054,7 +2141,7 @@ function mockBooks(db) {
 
 // ───────── 開始 ─────────
 async function boot() {
-  document.body.classList.add('hello'); setTimeout(() => document.body.classList.remove('hello'), 1200); // 開 App 時門簾晃一下
+  document.body.classList.add('hello'); setTimeout(() => document.body.classList.remove('hello'), 1800); // 開 App 時魚骨一根一根長出來
   $('#btn-back').onclick = () => go(lastMain);
   $('#bk-tabs').onclick = e => {
     const t = e.target.closest('[data-tab]');
@@ -2081,6 +2168,7 @@ async function boot() {
     if (b.hasAttribute('data-slip-del')) { e.preventDefault(); deleteSlip(b.dataset.m, b.dataset.row); return; }
     if (b.dataset.tool === 'revenue') pickReportFiles(mon);
     if (b.dataset.tool === 'salary') salaryFlow(mon);
+    if (b.dataset.tool === 'insurance') insuranceFlow(mon);
     if (b.dataset.tool === 'export') exportFlow(mon);
     if (b.dataset.rr) { const m = (books()?.months || []).find(x => x.month === mon); if (m) rereadMonth(m, b.dataset.rr === 'flagged'); }
   });
@@ -2096,6 +2184,7 @@ async function boot() {
     if (act === 'close') { closeDlg(); return; }
     if (dlgHandlers[act]) dlgHandlers[act](b);
   });
+  $('#dlg').addEventListener('input', e => { if (dlgHandlers.input) dlgHandlers.input(e); });
   $('#dlg').addEventListener('change', e => { if (dlgHandlers.change) dlgHandlers.change(e); });
   // 有網路了：等網路的單據接著讀、排隊的接著寫
   window.addEventListener('online', () => {
@@ -2109,6 +2198,8 @@ async function boot() {
   $('#card-write').onclick = () => go('write');
   $('#btn-report').onclick = () => pickReportFiles();
   $('#btn-salary').onclick = () => salaryFlow();
+  $('#btn-insurance').onclick = () => insuranceFlow();
+  $('#month-box').onclick = () => { bk.month = ymOf(new Date()); store.set('bkMonth', bk.month); bk.tab = 'slips'; store.set('bkTab', bk.tab); go('books'); };
   $('#btn-do-write').onclick = () => doWrite(false);
   $('#btn-save').onclick = saveSettings;
   $('#btn-clear-written').onclick = () => { if (confirm('清掉手機上「最近寫入」的紀錄？（試算表不受影響）')) { store.set('history', []); toast('清掉了'); } };
