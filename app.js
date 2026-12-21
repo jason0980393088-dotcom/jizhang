@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.7.0';
+const VER = '1.7.1';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -1746,21 +1746,37 @@ async function reportFlow(files, fallback) {
             <tr class="sum"><td>合計${d.people.length ? ` ${d.people.length} 人` : ''}</td><td class="amt">${money(d.total)}</td></tr></table>
           <p class="muted dlg-note">只記「應發金額」。勞健保在首頁另外記。</p>`;
       }
-      if (old > 0) warns.push(['bad', `${Number(month.slice(5))} 月的${key}現在是 ${money(old)}，寫入會蓋掉`]);
+      const picked = () => {
+        const pick = isRev ? $('#dlg-body').querySelector('input[name=rv]:checked')?.value : '';
+        return [pick, !isRev ? d.total : pick === 'own' ? num(dlgVal('own')) : opts.find(o => o[0] === pick)?.[2] ?? null];
+      };
+      if (old > 0) warns.push(['bad', '']); // 內容由 mark() 填
+      const mark = () => { // 換選未稅、含稅時，跟帳上的數字重新比一次
+        const same = sameAmt(old, picked()[1]), li = $('#dlg-body .warns')?.lastElementChild, b = $('#dlg-body').querySelector('[data-dlg=save]');
+        if (old > 0) {
+          li.className = same ? 'ok-li' : 'bad';
+          li.textContent = same ? `${Number(month.slice(5))} 月的${key}已經是 ${money(old)}，一樣，不用再寫` : `${Number(month.slice(5))} 月的${key}現在是 ${money(old)}，寫入會蓋掉`;
+        }
+        b.textContent = same ? (last ? '不用寫，關掉' : '不用寫，看下一份') : `寫入${key}`;
+        $('#dlg-body').querySelector('[data-dlg=skip]').hidden = same;
+        b.classList.toggle('full', same);
+      };
       setDlg(`<p class="muted dlg-note rp-file">${esc(rep.file.name)}</p>
         <div class="f grid2"><label class="full">月份${auto && rep.why ? `<small class="rp-why">${esc(rep.why)}</small>` : ''}<input type="month" data-e="month" value="${esc(month.replace('.', '-'))}"></label></div>
         ${warns.length ? `<ul class="warns">${warns.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>` : ''}
         ${main}
         <div class="actions"><button class="big-btn ok-btn" data-dlg="save">寫入${key}</button><button class="big-btn" data-dlg="skip">${reps.length > 1 ? '跳過這份' : '取消'}</button></div>`, {
+        input: e => { if (e.target.dataset.e === 'own') { const r = $('#dlg-body').querySelector('input[name=rv][value=own]'); if (r) r.checked = true; mark(); } },
         change: e => {
-          if (e.target.dataset.e === 'month') { const m2 = e.target.value.replace('-', '.'); if (isMon(m2)) paint(m2); }
+          if (e.target.dataset.e === 'month') { const m2 = e.target.value.replace('-', '.'); if (isMon(m2)) paint(m2); return; }
           if (e.target.dataset.e === 'own') { const r = $('#dlg-body').querySelector('input[name=rv][value=own]'); if (r) r.checked = true; }
+          mark();
         },
         skip: () => show(i + 1),
         save: async btn => {
           const m2 = dlgVal('month').replace('-', '.');
-          const pick = isRev ? $('#dlg-body').querySelector('input[name=rv]:checked')?.value : '';
-          const amount = !isRev ? d.total : pick === 'own' ? num(dlgVal('own')) : opts.find(o => o[0] === pick)?.[2] ?? null;
+          const [pick, amount] = picked();
+          if (m2 === month && sameAmt(old, amount)) { show(i + 1); return; }
           if (!isMon(m2) || amount === null) { toast('月份和金額都要有'); return; }
           btn.disabled = true; btn.textContent = '寫入中…';
           try {
@@ -1779,6 +1795,7 @@ async function reportFlow(files, fallback) {
           show(i + 1);
         },
       });
+      mark();
     };
     paint(rep.month);
   };
@@ -1789,7 +1806,11 @@ async function reportFlow(files, fallback) {
 async function salaryFlow(month) {
   openDlg(month ? `帶入 ${Number(month.slice(5))} 月薪資` : '帶入薪資', busyHtml('讀取打卡系統的月結…'));
   let j;
-  try { j = await callSheet({ action: 'salary', month: month || '' }); }
+  const miss = month ? '' : missingMonths('薪資').pop() || ''; // 沒指定月份：先開還沒記的那個月
+  try {
+    j = await callSheet({ action: 'salary', month: month || miss });
+    if (miss && j.connected && !j.people.length) j = await callSheet({ action: 'salary', month: '' }); // 打卡沒有那個月 → 最近算好的月份
+  }
   catch (e) { setDlg(`<p class="bad">${esc(e.message)}</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>`); return; }
   if (!$('#dlg').open) return;
   if (!j.connected) {
@@ -1812,24 +1833,25 @@ async function salaryFlow(month) {
   if (!mon) { setDlg('<p>打卡系統還沒有任何月結（每個月 1 號才會算上個月）。</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>'); return; }
   $('#dlg-title').textContent = `帶入 ${Number(mon.slice(5))} 月薪資`;
   const list = [...new Set([...(j.months || []), mon])].sort().reverse();
-  const picker = `<div class="f"><label>月份${month ? '' : '<small class="rp-why">最近一個算好的月份</small>'}<select data-e="month">${list.map(m => `<option value="${esc(m)}" ${m === mon ? 'selected' : ''}>${esc(monTxt(m))}</option>`).join('')}</select></label></div>`;
+  const picker = `<div class="f"><label>月份<small class="rp-why">點這裡可以換月份</small><select data-e="month">${list.map(m => `<option value="${esc(m)}" ${m === mon ? 'selected' : ''}>${esc(monTxt(m))}${plOf(m, '薪資') > 0 ? '（記過了）' : '（還沒記）'}</option>`).join('')}</select></label></div>`;
   const change = e => { if (e.target.dataset.e === 'month') salaryFlow(e.target.value); };
   if (!j.people.length) {
     setDlg(`${picker}<p>打卡系統還沒有 ${Number(mon.slice(5))} 月的月結（每個月 1 號才會算上個月）。</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>`, { change });
     return;
   }
-  const oldSal = plOf(mon, '薪資'), zero = j.people.filter(p => !p.amount);
+  const oldSal = plOf(mon, '薪資'), same = sameAmt(oldSal, j.total), next = same && list.find(m => m !== mon && !(plOf(m, '薪資') > 0) && missingMonths('薪資').includes(m)), zero = j.people.filter(p => !p.amount);
   setDlg(`${picker}<table class="rv-bd">${j.people.map(p => `<tr><td>${esc(p.name)}<small>${esc(p.type)}</small></td><td class="amt">${money(p.amount)}</td></tr>`).join('')}
       <tr class="sum"><td>合計 ${j.people.length} 人</td><td class="amt">${money(j.total)}</td></tr></table>
     <ul class="warns">
       ${zero.length ? `<li class="bad">${esc(zero.map(p => p.name).join('、'))} 沒有金額，合計沒算到</li>` : ''}
       ${mon >= ymOf(new Date()) ? '<li>這個月還沒過完，數字還會變</li>' : ''}
       ${j.approved ? `<li class="ok-li">老闆已經確認（${esc(j.approved.by)} ${esc(j.approved.at)}）</li>` : '<li>老闆還沒確認這個月的薪資，數字之後可能會改</li>'}
-      ${oldSal > 0 ? `<li class="bad">損益表的薪資現在是 ${money(oldSal)}，寫入會蓋掉</li>` : ''}
+      ${same ? `<li class="ok-li">${Number(mon.slice(5))} 月薪資已經記好了，金額一樣，不用再寫</li>` : oldSal > 0 ? `<li class="bad">損益表的薪資現在是 ${money(oldSal)}，寫入會蓋掉</li>` : ''}
     </ul>
     <p class="muted dlg-note">只帶入「應發金額」。勞健保在首頁另外記。</p>
-    <div class="actions"><button class="big-btn ok-btn" data-dlg="save">寫入薪資 ${money(j.total)}</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
+    <div class="actions">${next ? `<button class="big-btn ok-btn" data-dlg="next">換記 ${Number(next.slice(5))} 月</button><button class="big-btn" data-dlg="close">關掉</button>` : same ? '<button class="big-btn ok-btn full" data-dlg="close">關掉</button>' : `<button class="big-btn ok-btn" data-dlg="save">寫入薪資 ${money(j.total)}</button><button class="big-btn" data-dlg="close">取消</button>`}</div>`, {
     change,
+    next: () => salaryFlow(next),
     save: async btn => {
       btn.disabled = true; btn.textContent = '寫入中…';
       try {
@@ -1842,6 +1864,7 @@ async function salaryFlow(month) {
 }
 
 // ───────── 勞健保：打繳款單上的金額 ─────────
+const sameAmt = (a, b) => a > 0 && b !== null && Math.abs(a - b) < 1; // 帳上已經是這個數字，不用再寫
 const INS = '勞健保（公司負擔）';
 const INS_PARTS = [['labor', '勞保'], ['health', '健保'], ['pension', '勞退'], ['self', '員工自己付的']];
 /** 那個月記了多少：手打的、拍單據的分開 */
@@ -1862,14 +1885,15 @@ function insuranceFlow(month) {
     const m = dlgVal('month').replace('-', '.'), p = read(), t = sum(p), any = INS_PARTS.some(([k]) => p[k]);
     const now = isMon(m) ? insNow(m) : { typed: 0, slips: 0, n: 0 }, w = [];
     if (t < 0) w.push(['bad', '員工自己付的比繳款單還多，請看一下有沒有打反']);
-    if (now.typed > 0) w.push(['bad', `${Number(m.slice(5))} 月的勞健保現在是 ${money(now.typed)}，寫入會蓋掉`]);
+    const same = sameAmt(now.typed, t);
+    if (now.typed > 0) w.push(same ? ['ok-li', `${Number(m.slice(5))} 月的勞健保已經是 ${money(now.typed)}，一樣，不用再寫`] : ['bad', `${Number(m.slice(5))} 月的勞健保現在是 ${money(now.typed)}，寫入會蓋掉`]);
     if (now.n) w.push(['', `這個月拍過 ${now.n} 張勞健保的單據，共 ${money(now.slips)}。這裡打的會再加上去，同一筆不要算兩次`]);
     $('#ins-sum').textContent = money(Math.max(0, t));
     $('#ins-warn').innerHTML = w.map(([c, x]) => `<li class="${c}">${esc(x)}</li>`).join('');
     $('#ins-again')?.toggleAttribute('hidden', any);
     const b = $('#dlg-body').querySelector('[data-dlg=save]');
-    b.disabled = !(t > 0) || !isMon(m);
-    b.textContent = t > 0 ? `寫入勞健保 ${money(t)}` : '寫入勞健保';
+    b.disabled = !(t > 0) || !isMon(m) || same;
+    b.textContent = same ? '不用再寫' : t > 0 ? `寫入勞健保 ${money(t)}` : '寫入勞健保';
   };
   openDlg('記勞健保', `<div class="f grid2">
       <label class="full">哪個月的保費<input type="month" data-e="month" value="${month.replace('.', '-')}"></label>
