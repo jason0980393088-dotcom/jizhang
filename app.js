@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.3.0';
+const VER = '1.3.1';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -1453,6 +1453,7 @@ function revenueFlow(month) {
     if (num(data.gross_sales) !== null) opts.push(['gross', '含稅營業額', num(data.gross_sales)]);
     const old = (books()?.months || []).find(x => x.month === mon);
     const oldRev = old ? parsePL(old.pl).v['營業收入'] : 0;
+    const sepRev = parsePL((books()?.months || []).find(x => x.month === '2026.09')?.pl).v['營業收入']; // 會計師給的 9 月數字，從帳本讀，不寫在程式裡
     setDlg(`<div class="f grid2">
         <label class="full">月份<input type="month" data-e="month" value="${esc(mon.replace('.', '-'))}"></label>
       </div>
@@ -1460,7 +1461,7 @@ function revenueFlow(month) {
       <div class="rv-opts">${opts.map(([k, label, v], i) => `<label class="rv-opt"><input type="radio" name="rv" value="${v}" ${i === 0 ? 'checked' : ''}><span>${label}</span><b class="amt">${money(v)}</b></label>`).join('')}
         <label class="rv-opt"><input type="radio" name="rv" value="own" ${opts.length ? '' : 'checked'}><span>自己打</span><input class="amt" data-e="own" inputmode="decimal" placeholder="金額"></label>
       </div>
-      ${opts.length === 2 ? '<p class="muted dlg-note">損益表的營業收入通常是未稅的。不確定的話，可以先上傳 9 月的報表，跟會計師的 621,240 比比看。</p>' : ''}
+      ${opts.length === 2 ? `<p class="muted dlg-note">損益表的營業收入通常是未稅的。不確定的話，可以先上傳 9 月的報表，跟會計師的${sepRev > 0 ? ` ${fmt(sepRev)} ` : '數字'}比比看。</p>` : ''}
       ${data.period_from ? `<p class="muted dlg-note">報表期間 ${esc(data.period_from)}～${esc(data.period_to || '')}</p>` : ''}
       ${data.breakdown.length ? `<table class="rv-bd">${data.breakdown.map(x => `<tr><td>${esc(x.name)}</td><td class="amt">${money(x.amount)}</td></tr>`).join('')}</table>` : ''}
       ${data.uncertain.length ? `<ul class="warns">${data.uncertain.map(u => `<li>不確定：${esc(u)}</li>`).join('')}</ul>` : ''}
