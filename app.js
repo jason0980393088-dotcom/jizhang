@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.5';
+const VER = '1.8.6';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -47,7 +47,8 @@ const noKey = v => {
   const m = t.match(/^((?:1\d{2}|20\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(\d{1,8})$/);
   return m ? `${m[1]}#${Number(m[2])}` : t;
 };
-const num = v => { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(/[,$\s]/g, '')); return isNaN(n) ? null : n; };
+/** 試算表的負數會顯示成 (220)：括號＝負的 */
+const num = v => { if (v === null || v === undefined || v === '') return null; const t = String(v).replace(/[,$\s]/g, ''), m = t.match(/^[(（](\d[\d.]*)[)）]$/), n = m ? -m[1] : Number(t); return isNaN(n) ? null : n; };
 
 // ───────── 本機儲存 ─────────
 const store = {
