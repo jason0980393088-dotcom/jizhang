@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.7';
+const VER = '1.8.8';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -175,6 +175,7 @@ function renderHome() {
     el.innerHTML = miss.length ? `缺 ${miss.map(m => Number(m.slice(5))).join('、')} 月` : up ? `${icon('ok')}記到 ${Number(prevMonth().slice(5))} 月` : '';
     el.closest('.strip').classList.toggle('done', !miss.length && !!up);
   }
+  renderFixed();
   $('#card-write').classList.toggle('has', c > 0);
   const left = photosLeft().length;
   $('#n-write-hint').textContent = doWrite.busy ? '寫入中，可以離開' : c ? (store.get('writeQueued', false) ? '排隊中：會自動寫入' : '按這裡寫入試算表') : left ? `都寫好了，還有 ${left} 張照片在傳` : '確認好的在這裡等寫入';
@@ -318,7 +319,7 @@ async function ping(quiet) {
   if (!c.url) { connStatus('還沒設定，請按右上角齒輪', 'bad'); return null; }
   try {
     const asked = Date.now(), j = await callSheet({ action: 'ping' });
-    store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, asked, at: Date.now() });
+    store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, fixed: j.fixed || null, asked, at: Date.now() });
     connStatus(`已連線：${j.name}，${(j.vendors || []).length} 家廠商`, 'ok');
     if (!location.hash || location.hash === '#home') { $('#title').textContent = j.name; renderHome(); }
     if (location.hash === '#review') renderReview();
@@ -718,6 +719,93 @@ function manualOf(month, cat) {
   return r ? r[3] : null;
 }
 
+// ───────── 每月固定費用 ─────────
+/** 每項的 list 是 [{from, amount}]：從哪個月開始是多少錢，0＝取消（試算表後端存的） */
+const fixedList = () => store.get('info', {})?.fixed || null;
+const fixedOf = name => (fixedList() || []).find(x => x.name === name) || null;
+const fixedAt = (x, month) => x.list.reduce((a, y) => y.from <= month ? y.amount : a, 0);
+const monOf = date => /^\d{4}-\d{2}/.test(date || '') ? date.slice(0, 7).replace('-', '.') : '';
+const monShort = m => (m.slice(0, 4) === String(new Date().getFullYear()) ? '' : `${m.slice(0, 4)} 年 `) + `${Number(m.slice(5))} 月`;
+/** 這張單就是某個月的固定費用（分類、金額都一樣）→ 回那個月。月底開下個月的單也算 */
+function fixedHit(d) {
+  const x = fixedOf(d.category), t = num(d.total), m = monOf(normDate(d.date));
+  if (!x || !(t > 0) || !m) return '';
+  return [m, mName(mIdx(m) + 1)].find(y => y >= FIRST_NEW && near(fixedAt(x, y), t)) || '';
+}
+/** 分類是固定費用、但金額不一樣 → 回那個月固定的金額 */
+function fixedClash(d) {
+  const x = fixedOf(d.category), m = monOf(normDate(d.date));
+  return x && m >= FIRST_NEW && num(d.total) !== null && !fixedHit(d) ? fixedAt(x, m) : 0;
+}
+
+function renderFixed() {
+  const L = fixedList(), box = $('#fixed-box'), cur = ymOf(new Date());
+  const html = !L || !L.length ? '' : `<h2 class="sub">固定費用<small>每個月自動算，按一下可以改</small></h2><ul class="fixed">${L.map(x => {
+    const now = fixedAt(x, cur), past = x.list.filter(y => y.from <= cur && y.from > '0000.00').pop(), next = x.list.filter(y => y.from > cur);
+    const t = [];
+    if (!now) t.push(past ? `${monShort(past.from)}起取消，有單子才記` : '沒有固定金額，有單子才記');
+    else if (past) t.push(`${monShort(past.from)}起是這個價錢`);
+    next.forEach(y => t.push(`<b>${monShort(y.from)}起${y.amount ? '改 ' + money(y.amount) : '取消'}</b>`));
+    return `<li><button data-fixed="${esc(x.name)}" class="${now ? '' : 'off'}"><span class="fx-n">${esc(x.name)}${t.length ? `<small>${t.join('<br>')}</small>` : ''}</span><span class="${now ? 'amt' : 'fx-off'}">${now ? money(now) : '已取消'}</span>${icon('next')}</button></li>`;
+  }).join('')}</ul>`;
+  if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
+}
+
+function fixedFlow(name, opt = {}) {
+  const x = fixedOf(name);
+  if (!x) return;
+  const cur = ymOf(new Date()), now = fixedAt(x, cur), pages = (books()?.months || []).map(m => m.month).filter(m => m >= FIRST_NEW).sort();
+  const lastPage = [...pages, cur].sort().pop(), next = x.list.filter(y => y.from > lastPage);
+  const start = opt.month && opt.month >= FIRST_NEW ? opt.month : cur, opts = [];
+  for (let i = mIdx(FIRST_NEW), end = Math.max(mIdx(cur), mIdx(start)) + 12; i <= end; i++) opts.push(mName(i));
+  let stop = !!opt.stop;
+  const amount = () => stop ? 0 : num(dlgVal('amount').replace(/[^\d.]/g, ''));
+  const paint = () => {
+    const from = dlgVal('from'), a = amount(), ok = a !== null && (stop || a > 0);
+    $('#fx-amt').hidden = stop;
+    $('#dlg-body').querySelectorAll('[data-dlg=price],[data-dlg=stop]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.dlg === 'stop') === stop)));
+    // 列出每個月會變成多少：已經開始記的月份，加上從那個月開始
+    const ms = [...new Set([...pages, cur, from])].sort(), txt = v => v ? money(v) : '不算';
+    const rows = ms.map(m => { const o = fixedAt(x, m), n = m >= from && ok ? a : o; return `<li class="${o !== n ? 'chg' : ''}"><span>${monShort(m)}${m === from && ok ? '<em>從這個月開始</em>' : ''}</span><span class="amt">${o !== n ? `<s>${txt(o)}</s> ${txt(n)}` : txt(o)}</span></li>`; });
+    if (ok) rows.push(`<li class="chg"><span>之後每個月</span><span class="amt">${txt(a)}</span></li>`);
+    $('#fx-list').innerHTML = rows.join('');
+    const drop = x.list.filter(y => y.from > from), w = [];
+    if (ok && drop.length) w.push(['warn', `原本排好的「${drop.map(y => `${monShort(y.from)}起${y.amount ? money(y.amount) : '取消'}`).join('、')}」會拿掉`]);
+    const same = ok && !drop.length && ms.every(m => m < from || near(fixedAt(x, m), a));
+    $('#fx-warn').innerHTML = w.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('');
+    const b = $('#dlg-body').querySelector('[data-dlg=save]');
+    b.disabled = !ok || same;
+    b.textContent = same ? '跟現在一樣' : !ok ? '先打新的金額' : stop ? `${monShort(from)}起取消` : `${monShort(from)}起改成 ${money(a)}`;
+  };
+  const send = async (btn, body, msg) => {
+    btn.disabled = true; btn.textContent = '寫入中…';
+    try {
+      const j = await callSheet({ action: 'fixed', name, ...body }), i = store.get('info', null);
+      if (i) { i.fixed = j.fixed; store.set('info', i); }
+      closeDlg(); toast(msg, 3500);
+      if (location.hash === '#review') renderReview(); else renderHome();
+      reloadBooks();
+    } catch (e) { paint(); toast('沒改到：' + e.message, 4000); }
+  };
+  openDlg(`固定費用：${name}`, `<p class="fx-now">現在 <b class="amt">${now ? money(now) : '已取消'}</b></p>
+    ${next.map(y => `<div class="fx-next"><span>已排好：${monShort(y.from)}起${y.amount ? '改 ' + money(y.amount) : '取消'}</span><button class="small-btn" data-dlg="drop" data-from="${y.from}">不改了</button></div>`).join('')}
+    <div class="cat-group"><button type="button" data-dlg="price">改價錢</button><button type="button" data-dlg="stop">取消</button></div>
+    <div class="f grid2">
+      <label class="full">從哪個月開始<select data-e="from">${opts.map(m => `<option value="${m}" ${m === start ? 'selected' : ''}>${monTxt(m)}${m === cur ? '（這個月）' : ''}</option>`).join('')}</select></label>
+      <label class="full" id="fx-amt">新的金額（每個月）<input class="total" data-e="amount" inputmode="decimal" autocomplete="off" placeholder="${now || ''}"></label>
+    </div>
+    <ul class="fx-list" id="fx-list"></ul>
+    <ul class="warns" id="fx-warn"></ul>
+    <p class="muted dlg-note">取消之後不會再自動算，拍到單子才記。沒取消的，拍到一樣金額的單子會自動跳過。</p>
+    <div class="actions"><button class="big-btn ok-btn" data-dlg="save" disabled></button><button class="big-btn" data-dlg="close">不改</button></div>`, {
+    input: paint, change: paint,
+    price: () => { stop = false; paint(); }, stop: () => { stop = true; paint(); },
+    drop: btn => send(btn, { drop: btn.dataset.from }, `拿掉了，${name}維持原本的`),
+    save: btn => { const from = dlgVal('from'), a = amount(); send(btn, { from, amount: a }, stop ? `${name}：${monShort(from)}起取消` : `${name}：${monShort(from)}起 ${money(a)}`); },
+  });
+  paint();
+}
+
 // ───────── 檢查 ─────────
 const keyOf = (vendor, no) => `${vendor}|${noKey(no)}`;
 /** 已經記過的單：試算表（ping 帶回來的）＋這支手機寫過的 */
@@ -746,6 +834,8 @@ function dupOf(it, rec) {
     return stmtPlan(it, rec).every(p => p.state === 'done') ? '這張總單上的每一筆都記過了' : '';
   }
   const k = noKey(d.doc_no), t = num(d.total), day = normDate(d.date);
+  const fm = fixedHit(d);
+  if (fm) return `${monShort(fm)}的固定費用「${d.category}」${money(t)} 已經算進去了`;
   if (!k || !d.vendor) return '';
   const same = (amount, date) => t === null ? !day || !date || date === day : near(amount, t); // 沒看到總價的，日期也要一樣才算
   const all = rec || recordedAll(), old = all.find(r => r.k === k && r.vendor === d.vendor);
@@ -793,7 +883,9 @@ function checks(it) {
   d.uncertain.filter(u => !(want > 1 && /頁/.test(u))).forEach(u => w.push(['warn', '不確定：' + u]));
   if (d.vendor && !vendors().some(v => v.name === d.vendor)) w.push(['warn', `新廠商「${d.vendor}」，確認後會加進設定，分類請選對`]);
   if (d.category && !cats().includes(d.category)) w.push(['warn', `新分類「${d.category}」，寫入時試算表每個月都會加一行（放在${d.catGroup === '食材' ? '食材成本' : '營運費用'}）`]);
-  const man = d.date && d.category ? manualOf(d.date.slice(0, 7).replace('-', '.'), d.category) : null;
+  const fx = fixedClash(d), man = !fx && d.date && d.category && !fixedOf(d.category) ? manualOf(d.date.slice(0, 7).replace('-', '.'), d.category) : null;
+  if (fx) w.push(['bad', `「${d.category}」每個月固定算 ${money(fx)}，跟這張不一樣。這張確認後會再加上去。如果這項以後要照單子記，先按下面的「不固定了，照單子記」`]);
+  if (it.force && fixedHit(d)) w.push(['bad', `${monShort(fixedHit(d))}的固定費用「${d.category}」已經算了 ${money(d.total)}，這張確認後會再加一次`]);
   if (man) w.push(['warn', `這個月「${d.category}」已經手打了 ${money(man)}，這張會再加上去。同一筆錢不要算兩次`]);
   return w;
 }
@@ -802,7 +894,7 @@ function checks(it) {
 const reviewList = () => [...items.values()].filter(it => !['deleted', 'written', 'photo'].includes(it.status)).sort((a, b) => a.created - b.created);
 
 /** 這張卡片是照什麼判斷畫的。記過了沒、總單對到哪些，會因為別張單或試算表更新而變，變了就要重畫 */
-const slideSig = (it, rec) => [it.status, it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
+const slideSig = (it, rec) => [it.status, JSON.stringify(fixedList() || 0), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
 
 function renderReview() {
   const list = reviewList(), rec = recordedAll();
@@ -937,7 +1029,7 @@ function slideEl(it) {
       <div class="actions"><button class="big-btn" data-act="reread">現在重讀</button><button class="big-btn del-btn" data-act="delete">不要</button></div>`;
   } else if (d && it.status === 'ready' && dupOf(it)) {
     const n = dups().length;
-    body = `<span class="status confirmed">記過了，自動跳過</span><p class="dup-why">${esc(dupOf(it))}</p>
+    body = `<span class="status confirmed">${!isStmt(it) && fixedHit(d) ? '固定費用，自動跳過' : '記過了，自動跳過'}</span><p class="dup-why">${esc(dupOf(it))}</p>
       <dl class="dup-dl"><dt>廠商</dt><dd>${esc(d.vendor)}</dd><dt>日期</dt><dd>${esc((d.date || '').replace(/-/g, '/') || '—')}</dd>${isStmt(it) ? '' : `<dt>單號</dt><dd>${esc(d.doc_no || '—')}</dd>`}<dt>金額</dt><dd class="amt">${money(d.total)}</dd></dl>
       <p class="muted">不會再記一次，不用按確認。</p>
       <div class="actions"><button class="big-btn" data-act="drop-dup">清掉這張</button><button class="big-btn" data-act="force">讀錯了，我要改</button>${n > 1 ? `<button class="link-btn full" data-act="drop-dups">記過的 ${n} 張都清掉</button>` : ''}</div>`;
@@ -969,6 +1061,7 @@ function slideEl(it) {
       </div>
       <div class="f"><label>備註（會寫進試算表）<textarea data-field="notes" ${dis}>${esc(it.notes || defaultNotes(d))}</textarea></label></div>${locked ? '' : tellBox(it)}
       ${!locked && d.part === 'rest' && !noKey(d.doc_no) ? '<button class="big-btn full" data-act="join-prev">接到前一張</button>' : ''}
+      ${!locked && fixedClash(d) ? '<button class="big-btn full" data-act="unfix">不固定了，照單子記</button>' : ''}
       <div class="actions">${locked
         ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
         : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>`;
@@ -1113,6 +1206,7 @@ async function onAct(e) {
     again(() => { it.hint = hint; it.pages = null; readSlip(it); }); return;
   }
   if (act === 'split') { splitPages(it); return; }
+  if (act === 'unfix') { fixedFlow(it.data.category, { stop: true, month: monOf(it.data.date) }); return; }
   if (act === 'force') { it.force = true; save(it); refresh(it); return; }
   if (act === 'drop-dup' || act === 'drop-dups') {
     for (const x of act === 'drop-dup' ? [it] : dups()) { items.delete(x.id); await dbDel(x.id); }
@@ -2426,7 +2520,7 @@ async function mockSheet(body) {
   m.cats = m.cats || [];
   const catGroups = DEFAULT_CATS.map(c => ({ name: c, group: FOOD_CATS.includes(c) ? '食材' : '費用' })).concat(m.cats);
   const done = x => { store.set('mockSheet', m); return x; };
-  if (body.action === 'ping') return done({ ok: true, name: '示範試算表', vendors: m.vendors, categories: catGroups.map(c => c.name), catGroups, recorded: m.recorded, credit: m.credit || null });
+  if (body.action === 'ping') return done({ ok: true, name: '示範試算表', vendors: m.vendors, categories: catGroups.map(c => c.name), catGroups, recorded: m.recorded, credit: m.credit || null, fixed: mockFixed(m) });
   if (body.action === 'write') {
     const results = body.slips.map(s => {
       if (m.recorded.some(r => r.vendor === s.vendor && ((s.no && noKey(r.no) === noKey(s.no)) || (s.hash && r.hash === s.hash)))) return { id: s.id, ok: true, skipped: true };
@@ -2454,6 +2548,12 @@ async function mockSheet(body) {
   if (body.action === 'statement') { m.stmts[body.month + '|' + body.vendor] = body.amount; return done({ ok: true }); }
   if (body.action === 'revenue') { m.rev[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'salaryFile') { m.sal[body.month] = body.amount; return done({ ok: true }); }
+  if (body.action === 'fixed') {
+    m.fixed = mockFixed(m);
+    const x = m.fixed.find(y => y.name === body.name);
+    x.list = body.drop ? x.list.filter(y => y.from !== body.drop) : x.list.filter(y => y.from < body.from).concat([{ from: body.from, amount: body.amount }]);
+    return done({ ok: true, changed: [], fixed: m.fixed });
+  }
   if (body.action === 'insurance') { (m.ins = m.ins || {})[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'credit') { if (body.set !== undefined) m.credit = { base: body.set, used: 0, at: new Date().toISOString() }; else if (m.credit) m.credit.used += body.add || 0; return done({ ok: true, credit: m.credit || null }); }
   if (body.action === 'attach') { body.targets.forEach(t => { const x = m.recorded.find(y => y.hash === t.hash); if (x && !x.photo) x.photo = 'https://drive.google.com/file/d/demo-new'; }); if (body.stmt?.fill) m.stmts[body.stmt.month + '|' + body.stmt.vendor] = body.stmt.amount; return done({ ok: true }); }
@@ -2470,6 +2570,7 @@ async function mockSheet(body) {
   if (body.action === 'export') return { ok: true, folder: '#', pdf: '#', csv: '#', photos: 6, slips: m.recorded.filter(r => r.month === body.month).length };
   return { ok: false, error: '不認得的動作：' + body.action };
 }
+const mockFixed = db => db.fixed || Object.entries(MOCK_FIXED).map(([name, amount]) => ({ name, list: [{ from: '0000.00', amount }] }));
 function mockBooks(db) {
   const pos = {};
   const slips = (db.recorded || []).map(r => {
@@ -2493,8 +2594,9 @@ function mockBooks(db) {
   const fixed = Object.keys(seen).filter(v => seen[v].size >= 2);
   const months = months0.map(month => {
     const old = month <= '2026.09';
-    const val = { ...MOCK_FIXED, ...base[month] };
-    const man = old ? {} : { ...MOCK_FIXED, ...base[month] };
+    const fx = Object.fromEntries(mockFixed(db).map(x => [x.name, fixedAt(x, month)]));
+    const val = { ...fx, ...base[month] };
+    const man = old ? {} : { ...fx, ...base[month] };
     delete man['營業收入']; delete man['薪資'];
     const own = slips.filter(s => s.month === month);
     if (old) val['還沒拍單據的部分'] = 171000;
@@ -2567,6 +2669,7 @@ async function boot() {
   $('#btn-report').onclick = () => pickReportFiles();
   $('#btn-salary').onclick = () => salaryFlow();
   $('#btn-insurance').onclick = () => insuranceFlow();
+  $('#fixed-box').onclick = e => { const b = e.target.closest('[data-fixed]'); if (b) fixedFlow(b.dataset.fixed); };
   $('#credit').onclick = e => { if (e.target.closest('[data-credit]')) creditFlow(); };
   $('#month-box').onclick = e => {
     const b = e.target.closest('[data-hm]'); if (!b) return;

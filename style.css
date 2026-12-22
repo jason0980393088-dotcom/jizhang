@@ -218,6 +218,24 @@ body.hello .fish .bone { transform-box: fill-box; transform-origin: 50% 50%; ani
 .strip.done .strip-t { font-weight: 600; }
 .strip.done .strip-s { color: var(--kelp); font-weight: 600; }
 
+/* 固定費用：一項一列，按了改價錢或取消 */
+.sub small { font-weight: 500; font-size: .8rem; }
+.fixed { list-style: none; margin: 0; padding: 0; border-top: 2.5px solid var(--ink); border-bottom: 1px solid var(--line); }
+.fixed li + li { border-top: 1px solid var(--line); }
+.fixed button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 50px; padding: 8px 0; border: 0; background: none; color: var(--text); font-size: .98rem; text-align: left; }
+.fixed .fx-n { flex: 1; min-width: 0; font-weight: 600; }
+.fixed small { display: block; margin-top: 2px; font-size: .82rem; font-weight: 500; color: var(--muted); }
+.fixed small b { color: var(--seal); }
+.fixed .amt { font-weight: 700; } .fixed .fx-off, .fixed .off .fx-n { color: var(--muted); font-weight: 500; }
+.fixed svg { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.fx-now { margin: 0 0 10px; } .fx-now b { font-size: 1.3rem; margin-left: 6px; }
+.fx-next { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; padding: 8px 12px; border-radius: 11px; background: var(--yolk-bg); color: var(--yolk-ink); font-size: .92rem; }
+.fx-next .small-btn { flex: none; }
+.dlg .cat-group { margin: 0 0 14px; } .dlg .cat-group button { flex: 1; font-weight: 600; }
+.fx-list { list-style: none; margin: 14px 0 12px; padding: 0; border-top: 1px solid var(--line); }
+.fx-list li { display: flex; justify-content: space-between; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .92rem; }
+.fx-list .chg { color: var(--text); font-weight: 700; } .fx-list em { margin-left: 8px; font-style: normal; font-size: .8rem; color: var(--seal); } .fx-list s { margin-right: 6px; font-weight: 400; color: var(--muted); }
+
 .remind { list-style: none; margin: 0; padding: 0; }
 .remind li { padding: 11px 14px; border-radius: 4px; margin-bottom: 7px; font-size: .9rem; background: var(--yolk-bg); color: var(--yolk-ink); }
 .remind li.bad { background: var(--seal-bg); color: var(--seal); }
