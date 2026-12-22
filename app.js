@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.0';
+const VER = '1.8.1';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -385,7 +385,7 @@ function systemPrompt() {
 - 同一張照片裡，同一個單號的第 1 頁和第 2 頁合成一筆。
 
 長單據分頁：
-- page_total 是這張單總共幾頁，page_no 是照片上的第幾頁。頁次的寫法每家不同，「2－ 1」「2－ 2」是總共 2 頁的第 1 頁、第 2 頁；「1－ 1」是只有一頁；「1/3」是 3 頁的第 1 頁。只寫一個頁碼、看不出總頁數時，page_total 填 null。沒寫頁次就都填 null。
+- page_total 是這張單總共幾頁，page_no 是照片上的第幾頁。頁次的寫法每家不同，「2－ 1」「2－ 2」是總共 2 頁的第 1 頁、第 2 頁；「1－ 1」是只有一頁；「1/3」是 3 頁的第 1 頁。只寫一個頁碼、看不出總頁數時，page_total 填 null。沒寫頁次就都填 null。只拍到其中一頁、這頁沒印總計，都是正常的，不要寫進 uncertain。
 - part：整張都在照片裡，或有印完整表頭（廠商、單號）的分頁，填 full。單據太長只拍到上半截、下面被切掉，填 top。照片上只有下半截、看不到廠商和單號，填 rest。
 - total 只填整張單最後的總計（合計金額、總計、應付）。這一頁沒印總計就填 null，不要自己把品項加起來當總計。
 
@@ -688,7 +688,8 @@ function checks(it) {
     if (Math.abs(diff) >= 1 && !(num(d.tax) && Math.abs(diff - num(d.tax)) < 1)) w.push(['warn', `單子上的金額一筆一筆加起來是 ${money(s)}，總計讀到 ${money(tt)}，差 ${money(diff)}，請看一下照片`]);
   }
   if (d.handwritten) w.push(['warn', '手寫：' + d.handwritten]);
-  d.uncertain.forEach(u => w.push(['warn', '不確定：' + u]));
+  // 分頁的事由上面的判斷講，接好了就不用再提
+  d.uncertain.filter(u => !(want > 1 && /頁/.test(u))).forEach(u => w.push(['warn', '不確定：' + u]));
   if (d.vendor && !vendors().some(v => v.name === d.vendor)) w.push(['warn', `新廠商「${d.vendor}」，確認後會加進設定，分類請選對`]);
   if (d.category && !cats().includes(d.category)) w.push(['warn', `新分類「${d.category}」，寫入時試算表每個月都會加一行（放在${d.catGroup === '食材' ? '食材成本' : '營運費用'}）`]);
   const man = d.date && d.category ? manualOf(d.date.slice(0, 7).replace('-', '.'), d.category) : null;
