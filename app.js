@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.3';
+const VER = '1.8.4';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -258,8 +258,8 @@ async function ping(quiet) {
   const c = cfg();
   if (!c.url) { connStatus('還沒設定，請按右上角齒輪', 'bad'); return null; }
   try {
-    const j = await callSheet({ action: 'ping' });
-    store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, at: Date.now() });
+    const asked = Date.now(), j = await callSheet({ action: 'ping' });
+    store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, asked, at: Date.now() });
     connStatus(`已連線：${j.name}，${(j.vendors || []).length} 家廠商`, 'ok');
     if (!location.hash || location.hash === '#home') { $('#title').textContent = j.name; renderHome(); }
     if (location.hash === '#review') renderReview();
@@ -320,7 +320,7 @@ async function addFilesNow(files, hint) {
   // 同一張照片選第二次：讀之前就擋掉（不花讀取費）
   const seen = new Set([...items.values()].flatMap(it => [it.hash, ...(it.gone || []), ...(it.pages || []).map(p => p.hash)]).filter(Boolean).map(shotOf).concat([...addingHashes]));
   (store.get('info', {}).recorded || []).forEach(r => r.hash && seen.add(shotOf(r.hash)));
-  store.get('history', []).forEach(r => r.hash && seen.add(shotOf(r.hash)));
+  freshHistory().forEach(r => r.hash && seen.add(shotOf(r.hash)));
   let dup = 0, added = 0;
   for (const f of list) {
     try {
@@ -647,10 +647,15 @@ function manualOf(month, cat) {
 // ───────── 檢查 ─────────
 const keyOf = (vendor, no) => `${vendor}|${noKey(no)}`;
 /** 已經記過的單：試算表（ping 帶回來的）＋這支手機寫過的 */
+/** 使用者把試算表的單據整批清掉、重新拍：那之前的寫入紀錄不留，不然「最近寫入」和總檢查會一直提到已經刪掉的單 */
+const CLEARED = Date.parse('2026-12-22T20:02:12+08:00');
+if (store.get('cleared', 0) < CLEARED) { store.set('history', store.get('history', []).filter(h => (h.at || 0) > CLEARED)); store.set('cleared', CLEARED); }
+/** 記過沒有以試算表為準：這支手機的紀錄，只有「試算表還沒回報到的」才算（剛寫完、沒網路）。在試算表刪掉的單，就可以重新拍、重新記 */
+const freshHistory = () => { const t = store.get('info', {}).asked || 0; return store.get('history', []).filter(h => (h.at || 0) >= t); };
 const recordedAll = () => {
   const out = (store.get('info', {}).recorded || []).map(r => ({ ...r, date: normDate(r.date), amount: num(r.amount), k: noKey(r.no) }));
   const n = out.length;
-  store.get('history', []).forEach(h => {
+  freshHistory().forEach(h => {
     const x = { ...h, date: normDate(h.date), amount: num(h.amount), k: noKey(h.no) };
     if (!out.slice(0, n).some(r => r.vendor === x.vendor && (x.k ? r.k === x.k : !r.k && r.date === x.date && r.amount === x.amount))) out.push(x);
   });

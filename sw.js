@@ -1,6 +1,6 @@
 // 把 App 畫面存在手機裡，打開很快、沒網路也能開。
 // 每一版整套存好才換上，新舊檔案不會混在一起；換版要改 CACHE（跟 app.js 的 VER 一樣）。
-const CACHE = 'jizhang-v1.8.3';
+const CACHE = 'jizhang-v1.8.4';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'vendor/anthropic.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'fonts/num-400.woff2', 'fonts/num-600.woff2'];
 
