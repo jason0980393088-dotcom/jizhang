@@ -45,7 +45,7 @@
   <!-- 記帳（首頁） -->
   <section id="page-home" class="page">
     <div class="conn-line"><p class="conn" id="conn-status">尚未連線</p><span class="ver-home" id="ver-home"></span></div>
-    <button class="month" id="month-box" aria-label="看這個月的單據"></button>
+    <div class="month" id="month-box"></div>
 
     <div class="home-grid">
       <div>
@@ -67,7 +67,7 @@
           </label>
         </div>
         <label class="tell-home">先跟 Claude 說<small>可以不填，只用在下一次拍的</small>
-          <textarea id="in-hint" rows="1" maxlength="500" placeholder="例如：手寫的 20 是退瓶的錢"></textarea>
+          <textarea id="in-hint" rows="1" maxlength="500" placeholder="例如：這張有兩張單，都要記"></textarea>
         </label>
         <div class="tally">
           <button id="card-review">
@@ -91,6 +91,7 @@
           <button class="strip" id="btn-insurance" aria-describedby="insurance-s"><span class="strip-t">勞健保</span><span class="strip-s" id="insurance-s"></span></button>
         </div>
         <div id="remind-box"></div>
+        <div class="credit" id="credit"></div>
         <h2 class="sub">最近寫入</h2>
         <ul class="history" id="history"><li class="muted">還沒有</li></ul>
         <p class="cost-line" id="cost-line"></p>
@@ -122,7 +123,7 @@
   <section id="page-review" class="page" hidden>
     <div class="pager">
       <span id="pager-text">0 / 0</span>
-      <span class="muted">左右滑換下一張</span>
+      <span class="muted swipe">左右滑換下一張</span>
     </div>
     <div class="slides" id="slides"></div>
     <p class="empty" id="review-empty" hidden>沒有要確認的單據了。</p>
@@ -132,6 +133,7 @@
   <section id="page-write" class="page" hidden>
     <div id="write-summary"></div>
     <button class="big-btn primary" id="btn-do-write">寫入試算表</button>
+    <p class="muted" id="photo-left" role="status"></p>
     <ul class="write-log" id="write-log"></ul>
   </section>
 
