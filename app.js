@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.6';
+const VER = '1.8.7';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -748,8 +748,14 @@ function dupOf(it, rec) {
   const k = noKey(d.doc_no), t = num(d.total), day = normDate(d.date);
   if (!k || !d.vendor) return '';
   const same = (amount, date) => t === null ? !day || !date || date === day : near(amount, t); // 沒看到總價的，日期也要一樣才算
-  const old = (rec || recordedAll()).find(r => r.k === k && r.vendor === d.vendor);
+  const all = rec || recordedAll(), old = all.find(r => r.k === k && r.vendor === d.vendor);
   if (old && same(old.amount, old.date)) return `${Number(String(old.month || old.date).slice(5, 7))} 月已經記過這張了`;
+  if (!old && day && t !== null) { // 廠商總單上的單號有時跟單據不一樣：總單補記過同一天、同金額的，就是同一張。同一天有好幾筆一樣的，一筆只抵一張
+    const peers = [...items.values()].filter(o => o !== it && o.data && !isStmt(o) && ['ready', 'confirmed'].includes(o.status) && o.data.vendor === d.vendor && normDate(o.data.date) === day && near(num(o.data.total), t)).map(o => ({ k: noKey(o.data.doc_no), created: o.created }));
+    const rows = all.filter(r => /#L\d/.test(r.hash || '') && r.vendor === d.vendor && r.date === day && near(r.amount, t) && !peers.some(p => p.k === r.k));
+    const ahead = new Set(peers.filter(p => p.k !== k && p.created < it.created && !all.some(r => r.k === p.k && r.vendor === d.vendor)).map(p => p.k)).size;
+    if (rows[ahead]) return `總單已經記過這張了（同一天、同金額，總單上的單號是 ${rows[ahead].no || '沒寫'}）`;
+  }
   const twin = [...items.values()].find(o => o !== it && o.data && !isStmt(o) && ['ready', 'confirmed'].includes(o.status) && o.created < it.created && o.data.vendor === d.vendor && noKey(o.data.doc_no) === k && same(num(o.data.total), normDate(o.data.date)));
   return twin && !it.noJoin ? '同一張拍了兩次，留前面那張就好' : '';
 }
