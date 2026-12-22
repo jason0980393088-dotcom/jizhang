@@ -581,6 +581,14 @@ body[data-page=review] .toast { bottom: calc(env(safe-area-inset-bottom) + 92px)
 .stmt-list b { padding: 1px 8px; border-radius: 99px; background: var(--bg-2); font-size: .76rem; } .stmt-list .back { background: var(--yolk-bg); color: var(--yolk); }
 .stmt-list .done, .stmt-list .batch { color: var(--muted); } .stmt-list .diff, .stmt-list .unclear { color: var(--seal); }
 .stmt-list small { width: 100%; }
+.stmt-list .line-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; margin-top: 6px; }
+/* 單號一樣、金額不一樣：兩張並排，選一張 */
+.clash { margin: 0 0 14px; } .clash p { margin: 0 0 10px; font-weight: 700; } .clash .muted { margin: 10px 0 0; font-size: .82rem; font-weight: 400; }
+.clash-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.clash-two > div { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--field); }
+.clash-two small { min-height: 2.6em; color: var(--muted); } .clash-two b { font-size: 1.5rem; color: var(--ink); } .clash-two span { font-size: .85rem; color: var(--muted); }
+.clash-two .small-btn { width: 100%; margin-top: 8px; } .clash-two [aria-pressed=true] { background: var(--bg-2); border-color: var(--ink); }
+.actions.pick { grid-template-columns: 1fr 1fr; } .actions.pick .big-btn { flex-direction: column; gap: 0; font-size: .92rem; } .actions.pick b { font-size: 1.15rem; }
 
 /* ───────── iPad：兩欄 ───────── */
 @media (min-width: 760px) {
