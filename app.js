@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.4';
+const VER = '1.8.5';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -20,9 +20,11 @@ const CAT_HINT = {
 const DOC_TYPES = ['銷貨單', '統一發票', '收據', '繳費單', '對帳單', '其他'];
 const PRICE = { 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20] }; // 美元／百萬 token
 const USD_TWD = 32;
+const PER = { 'claude-sonnet-5-5': 0.0175, 'claude-opus-5-5': 0.05, report: 0.03 }; // 讀一張大約多少美元；讀過幾張後改用實際平均
+const SPARE = 1.2; // 預估多抓兩成（總單、長單比較貴）
 const READ_PARALLEL = 3;
 const WRITE_BATCH = 25; // 只送金額，照片另外傳
-const BILLING = 'https://platform.claude.com/settings/billing';
+const BILLING = 'https://platform.claude.com/spending/billing';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -198,13 +200,60 @@ function renderHome() {
 }
 
 // ───────── Claude 餘額：Claude 沒有開放查餘額，填一次官網上的數字，之後照每次讀單的花費往下扣 ─────────
-const creditLeft = () => { const c = store.get('info', {})?.credit; return c ? Math.max(0, c.base - c.used - store.get('creditPend', 0)) : null; };
+const creditLeft = () => { if (store.get('creditOut', false)) return 0; const c = store.get('info', {})?.credit; return c ? Math.max(0, c.base - c.used - store.get('creditPend', 0)) : null; };
+const per = k => { const p = store.get('per', {})[k]; return p && p.n >= 3 ? p.usd / p.n : PER[k] || PER['claude-opus-5-5']; };
+const usdTxt = u => `US$${u.toFixed(2)}`, twd = u => `約 NT$${Math.round(u * USD_TWD).toLocaleString()}`;
+const shotsOf = it => it.pages && it.pages.length > 1 ? it.pages.length : 1;
+/** 已經加進來、還沒讀完的照片要花的錢 */
+const pendingUsd = () => [...items.values()].filter(it => it.status === 'reading' || it.status === 'waiting').reduce((a, it) => a + shotsOf(it) * per(it.model) * SPARE, 0);
+/** 還差多少美元（夠就是 0；沒填過餘額就沒得比，不擋） */
+const shortBy = usd => { const left = creditLeft(); return left === null ? 0 : Math.max(0, usd * SPARE + pendingUsd() - left); };
+
+/** 花錢之前先看餘額夠不夠。不夠：什麼都不做，跳出差多少；加值完按一下就從 again 接著做 */
+async function afford(usd, what, again) {
+  if (!shortBy(usd)) return true;
+  try { setCredit((await callSheet({ action: 'credit' })).credit); } catch { /* 沒網路就照手上的數字 */ } // 可能在別台加值過了
+  if (!shortBy(usd)) { renderCredit(); return true; }
+  shortDlg(usd, what, again);
+  return false;
+}
+async function withCredit(usd, what, go) { if (await afford(usd, what, () => withCredit(usd, what, go))) go(); }
+function shortDlg(usd, what, again) {
+  const left = creditLeft() || 0, busy = pendingUsd(), need = usd * SPARE, gap = Math.ceil(shortBy(usd) * 100) / 100;
+  const row = (t, u, c = '') => `<div class="${c}"><dt>${t}</dt><dd><span class="amt">${usdTxt(u)}</span><small>${twd(u)}</small></dd></div>`;
+  openDlg('餘額不夠，先停下來', `<p class="short-lead">${esc(what)}先停住了，什麼都沒動，也沒有花錢。</p>
+    <dl class="short">${row('這次預估', need)}${busy ? row('前面還在讀的', busy) : ''}${row('現在餘額', left)}${row('還差', gap, 'gap')}</dl>
+    <a class="big-btn" href="${BILLING}" target="_blank" rel="noopener">去加值（一次最少 US$5）</a>
+    <div class="f"><label>加值好了，這次加了多少？（US$）<input class="total" data-e="top" inputmode="decimal" placeholder="例如 10"></label></div>
+    <div class="top-chips">${[5, 10, 20, 50].map(n => `<button class="small-btn" data-dlg="chip" data-n="${n}">${n}</button>`).join('')}</div>
+    <p class="muted dlg-note">金額是預估，已經多抓兩成。畫面要是跳掉了，再選一次照片就好，不會重複。</p>
+    <div class="actions"><button class="big-btn ok-btn" data-dlg="top">${again ? '加好了，繼續' : '加好了'}</button><button class="big-btn" data-dlg="close">先不要</button></div>`, {
+    chip: b => { $('#dlg-body [data-e="top"]').value = b.dataset.n; },
+    top: async btn => {
+      const n = num(dlgVal('top').replace(/[^\d.]/g, ''));
+      if (!n) { toast('請填這次加了多少'); return; }
+      btn.disabled = true;
+      try { await saveCredit((creditLeft() || 0) + n); } catch (e) { btn.disabled = false; toast('沒存到：' + e.message, 4000); return; }
+      closeDlg(); toast('餘額更新好了'); if (again) again();
+    },
+  });
+}
+/** 餘額改成 n，並把先前因為沒錢讀不成的接著讀 */
+async function saveCredit(n) {
+  const j = await callSheet({ action: 'credit', set: Math.round(n * 1e4) / 1e4 });
+  store.set('creditPend', 0); store.set('creditOut', false); setCredit(j.credit);
+  for (const it of items.values()) {
+    if (it.status !== 'error' || !it.noCredit || shortBy(shotsOf(it) * per(it.model))) continue;
+    it.status = 'reading'; it.error = ''; it.noCredit = false; readQueue.push(it.id); refresh(it);
+  }
+  pumpReads(); renderHome();
+}
 function renderCredit() {
-  const left = creditLeft(), out = store.get('creditOut', false), c = store.get('info', {})?.credit;
+  const left = creditLeft(), out = left === 0, c = store.get('info', {})?.credit;
   const low = out || (left !== null && left < 2);
   $('#credit').className = 'credit' + (low ? ' low' : '');
   $('#credit').innerHTML = `<span><b>Claude 餘額</b>${out ? '用完了' : left === null ? '還沒填' : `約 <span class="amt">US$${left.toFixed(2)}</span>`}<small>${
-    out ? '加值後就能繼續讀單據' : left === null ? '到官網看一次，填進來就會自動扣' : `約 NT$${Math.round(left * USD_TWD).toLocaleString()}，${esc(new Date(c.at).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' }))} 填的，之後照花費扣`}</small></span>
+    out ? '加值後就能繼續讀單據' : left === null ? '到官網看一次，填進來就會自動扣' : `${twd(left)}，大概還能讀 ${Math.floor(left / per(cfg().model) / SPARE).toLocaleString()} 張（${esc(new Date(c.at).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' }))} 填的，之後照花費扣）`}</small></span>
     <span class="credit-acts"><button class="small-btn" data-credit>${left === null ? '填餘額' : '改數字'}</button><a class="small-btn pay" href="${BILLING}" target="_blank" rel="noopener">加值</a></span>`;
 }
 function creditFlow() {
@@ -218,12 +267,21 @@ function creditFlow() {
       const n = num(dlgVal('credit').replace(/[^\d.]/g, ''));
       if (n === null) { toast('請填數字'); return; }
       btn.disabled = true;
-      try { const j = await callSheet({ action: 'credit', set: n }); store.set('creditPend', 0); store.set('creditOut', false); setCredit(j.credit); closeDlg(); toast('存好了'); renderHome(); }
+      try { await saveCredit(n); closeDlg(); toast('存好了'); }
       catch (e) { btn.disabled = false; toast('沒存到：' + e.message, 4000); }
     },
   });
 }
-const setCredit = c => { const i = store.get('info', null); if (i) { i.credit = c; store.set('info', i); } };
+const setCredit = c => {
+  const i = store.get('info', null); if (i) { i.credit = c; store.set('info', i); }
+  if (c && Date.parse(c.at) > Number(store.get('creditOut', false))) store.set('creditOut', false); // 用完之後有人更新過餘額
+};
+/** Claude 說沒錢了：以它為準，餘額歸零，別台也看得到 */
+function creditGone() {
+  if (store.get('creditOut', false)) return;
+  store.set('creditOut', Date.now());
+  callSheet({ action: 'credit', set: 0 }).then(j => { store.set('creditPend', 0); setCredit(j.credit); }).catch(() => {});
+}
 let creditTimer;
 /** 這台裝置花的錢報給試算表那邊加總，每台看到的餘額才會一樣 */
 async function flushCredit() {
@@ -304,29 +362,36 @@ async function fileHash(f) {
 
 // 一批一批照順序加（兩批同時選，第二批才查得到第一批的照片）
 let addChain = Promise.resolve();
-function addFiles(files) {
+function addFiles(files, again) {
   const list = [...files];
   const hint = $('#in-hint').value.trim();
-  addChain = addChain.then(() => addFilesNow(list, hint)).catch(e => toast('加照片失敗：' + e.message));
+  addChain = addChain.then(() => addFilesNow(list, hint, again || (() => addFiles(list)))).catch(e => toast('加照片失敗：' + e.message));
   return addChain;
 }
 
 const shotOf = h => String(h || '').split('#')[0]; // 一張照片有兩張單時，第二張的指紋是「…#2」
 const isPhoto = f => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name);
 
-async function addFilesNow(files, hint) {
+/** 回 false＝餘額不夠，一張都沒加 */
+async function addFilesNow(files, hint, again) {
   const list = files.filter(isPhoto);
-  if (!list.length) return;
+  if (!list.length) return true;
   // 同一張照片選第二次：讀之前就擋掉（不花讀取費）
   const seen = new Set([...items.values()].flatMap(it => [it.hash, ...(it.gone || []), ...(it.pages || []).map(p => p.hash)]).filter(Boolean).map(shotOf).concat([...addingHashes]));
   (store.get('info', {}).recorded || []).forEach(r => r.hash && seen.add(shotOf(r.hash)));
   freshHistory().forEach(r => r.hash && seen.add(shotOf(r.hash)));
   let dup = 0, added = 0;
+  const fresh = [];
   for (const f of list) {
+    const hash = await fileHash(f);
+    if (hash && seen.has(hash)) { dup++; continue; }
+    if (hash) seen.add(hash);
+    fresh.push([f, hash]);
+  }
+  if (fresh.length && !await afford(fresh.length * per(cfg().model), `這 ${fresh.length} 張照片`, again)) return false;
+  for (const [f, hash] of fresh) {
     try {
-      const hash = await fileHash(f);
-      if (hash && seen.has(hash)) { dup++; continue; }
-      if (hash) { seen.add(hash); addingHashes.add(hash); }
+      if (hash) addingHashes.add(hash);
       const photo = await compress(f).finally(() => addingHashes.delete(hash));
       added++;
       const it = { id: crypto.randomUUID(), created: Date.now(), status: 'reading', photo, data: null, notes: '', model: cfg().model, hash, name: f.name || '', hint: hint || '' };
@@ -340,6 +405,7 @@ async function addFilesNow(files, hint) {
   pumpReads();
   renderHome();
   if (location.hash === '#review') renderReview();
+  return true;
 }
 
 // ───────── 讀單據（Claude） ─────────
@@ -428,7 +494,7 @@ function errText(e) {
   if (e instanceof Anthropic.PermissionDeniedError) return '這把金鑰沒有權限';
   if (e instanceof Anthropic.RateLimitError) return '一次讀太多張了，等一下再按「重讀」';
   if (e instanceof Anthropic.BadRequestError) {
-    if (/credit|balance/i.test(e.message)) { store.set('creditOut', true); return 'Claude 額度用完了，回首頁按「加值」，加完再按「重讀」'; }
+    if (/credit|balance/i.test(e.message)) { creditGone(); return 'Claude 額度用完了。加值後回首頁按「改數字」更新餘額，就會自己接著讀'; }
     return '讀取失敗：' + e.message;
   }
   if (e instanceof Anthropic.APIConnectionError) return '網路不通，連線後按「重讀」';
@@ -461,7 +527,7 @@ async function readSlip(it, model) {
     it.status = 'ready'; it.tries = 0; store.set('creditOut', false);
   } catch (e) {
     if (!navigator.onLine || e instanceof Anthropic.APIConnectionError) { it.status = 'waiting'; it.error = ''; it.tries = (it.tries || 0) + 1; if (it.tries < 4) setTimeout(resume, 4000); }
-    else { it.status = 'error'; it.error = errText(e); }
+    else { it.status = 'error'; it.error = errText(e); it.noCredit = it.error.startsWith('Claude 額度用完'); }
   }
   await save(it); refresh(it);
   await joinAll();
@@ -593,7 +659,7 @@ async function claudeReadImage(b64, mime, model, hint) {
       ],
     }],
   });
-  addCost(res.model || model, res.usage);
+  learnPer(model, addCost(res.model || model, res.usage));
   if (res.stop_reason === 'refusal') throw new Error('Claude 拒絕讀這張照片，請換一張再試');
   if (res.stop_reason === 'max_tokens') throw new Error('單據太長沒讀完，請按「用 Opus 重讀」');
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
@@ -601,8 +667,14 @@ async function claudeReadImage(b64, mime, model, hint) {
   catch { throw new Error('讀到的內容格式不對，請按「重讀」'); }
 }
 
+/** 記住實際平均一張多少錢，之後預估用（舊的慢慢淡掉） */
+function learnPer(k, usd) {
+  if (!usd) return;
+  const p = store.get('per', {}), o = p[k] || { usd: 0, n: 0 }, f = o.n >= 40 ? 0.5 : 1;
+  p[k] = { usd: o.usd * f + usd, n: o.n * f + 1 }; store.set('per', p);
+}
 function addCost(model, u) {
-  if (!u) return;
+  if (!u) return 0;
   const [pin, pout] = PRICE[model] || PRICE['claude-opus-5-5'];
   const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) * 1.25 + (u.cache_read_input_tokens || 0) * 0.1;
   const usd = (inTok * pin + (u.output_tokens || 0) * pout) / 1e6;
@@ -613,6 +685,7 @@ function addCost(model, u) {
   store.set('cost', c);
   store.set('creditPend', store.get('creditPend', 0) + usd);
   clearTimeout(creditTimer); creditTimer = setTimeout(flushCredit, 5000);
+  return usd;
 }
 
 function normalize(d) {
@@ -1024,12 +1097,13 @@ async function onAct(e) {
   const it = slideOf(b);
   if (!it) return;
   const act = b.dataset.act;
-  if (act === 'reread') { readSlip(it); return; }
-  if (act === 'reread-opus') { readSlip(it, 'claude-opus-5-5'); return; }
+  const again = (go, m = it.model || cfg().model) => withCredit(shotsOf(it) * per(m), '重讀', go);
+  if (act === 'reread') { again(() => readSlip(it)); return; }
+  if (act === 'reread-opus') { again(() => readSlip(it, 'claude-opus-5-5'), 'claude-opus-5-5'); return; }
   if (act === 'stmt-save') { saveStatement(it); return; }
   if (act === 'as-stmt' || act === 'as-slip') {
-    it.hint = act === 'as-stmt' ? '這張是總單（對帳單），請把上面每一筆的日期、單號、金額都列出來。' : '這張不是對帳單，是一般單據，請照一般單據讀。';
-    it.pages = null; readSlip(it); return;
+    const hint = act === 'as-stmt' ? '這張是總單（對帳單），請把上面每一筆的日期、單號、金額都列出來。' : '這張不是對帳單，是一般單據，請照一般單據讀。';
+    again(() => { it.hint = hint; it.pages = null; readSlip(it); }); return;
   }
   if (act === 'split') { splitPages(it); return; }
   if (act === 'force') { it.force = true; save(it); refresh(it); return; }
@@ -1680,17 +1754,17 @@ function renderCheck(m) {
   const issues = is.length ? `<ul class="chk-issues">${is.map(x => `<li class="${x.lvl}"><p>${esc(x.text)}</p>${x.s ? slipLine(x.s) : ''}</li>`).join('')}</ul>` : '';
   const withPhoto = slips.filter(s => s.photo);
   const flagged = withPhoto.filter(s => is.some(x => x.s && x.s.row === s.row));
-  const per = cfg().model.includes('opus') ? 1.5 : 0.5;
+  const each = Math.round(per(cfg().model) * SPARE * USD_TWD * 10) / 10;
   const rrHtml = `<section class="rr" id="rr-box">${rrInner(m.month)}</section>`;
   return `${head}
     <ul class="chk-list">${list}</ul>
     ${issues}
     ${rm.length ? `<h3 class="bk-h">提醒</h3><ul class="remind">${rm.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>` : ''}
     <h3 class="bk-h">重新讀照片再比一次</h3>
-    <p class="muted rr-note">讓 Claude 再看一次照片，跟試算表逐張比廠商、日期、單號、金額。每張約 NT$${per}，要花錢，所以要按了才會做。</p>
+    <p class="muted rr-note">讓 Claude 再看一次照片，跟試算表逐張比廠商、日期、單號、金額。每張約 NT$${each}，要花錢，所以要按了才會做。</p>
     <div class="rr-btns">
-      <button class="big-btn" data-rr="all" ${withPhoto.length ? '' : 'disabled'}>全部 ${withPhoto.length} 張（約 NT$${Math.ceil(withPhoto.length * per)}）</button>
-      ${flagged.length ? `<button class="big-btn" data-rr="flagged">只重讀上面有問題的 ${flagged.length} 張（約 NT$${Math.ceil(flagged.length * per)}）</button>` : ''}
+      <button class="big-btn" data-rr="all" ${withPhoto.length ? '' : 'disabled'}>全部 ${withPhoto.length} 張（約 NT$${Math.ceil(withPhoto.length * each)}）</button>
+      ${flagged.length ? `<button class="big-btn" data-rr="flagged">只重讀上面有問題的 ${flagged.length} 張（約 NT$${Math.ceil(flagged.length * each)}）</button>` : ''}
     </div>
     ${rrHtml}`;
 }
@@ -1710,8 +1784,9 @@ async function rereadMonth(m, onlyFlagged) {
   const list = onlyFlagged ? slips.filter(s => is.some(x => x.s && x.s.row === s.row)) : slips;
   if (!list.length) return;
   if (!cfg().key) { toast('還沒設定 Claude 金鑰'); return; }
-  const per = cfg().model.includes('opus') ? 1.5 : 0.5;
-  if (!confirm(`重新讀 ${list.length} 張照片，大約花 NT$${Math.ceil(list.length * per)}。要開始嗎？`)) return;
+  if (!await afford(list.length * per(cfg().model), `重讀 ${list.length} 張`, () => rereadMonth(m, onlyFlagged))) return;
+  const each = Math.round(per(cfg().model) * SPARE * USD_TWD * 10) / 10;
+  if (!confirm(`重新讀 ${list.length} 張照片，大約花 NT$${Math.ceil(list.length * each)}。要開始嗎？`)) return;
   Object.assign(rr, { month: m.month, running: true, done: 0, total: list.length, results: [], cost0: store.get('cost', {})[ymOf(new Date())]?.usd || 0 });
   const paint = () => { const box = $('#rr-box'); if (box && bk.month === m.month && bk.tab === 'check') box.innerHTML = rrInner(m.month); };
   paint();
@@ -1787,7 +1862,7 @@ async function claudeReadReport(name, content) {
 - 不適用的欄位填 null 或空的清單。看不清楚或有疑問的地方寫進 uncertain，不要猜數字。` },
     ] }],
   });
-  addCost(res.model || cfg().model, res.usage);
+  learnPer('report', addCost(res.model || cfg().model, res.usage));
   if (res.stop_reason === 'refusal') throw new Error('Claude 拒絕讀這份檔案');
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
   try { return JSON.parse(text); } catch { throw new Error('讀到的內容格式不對，請再試一次'); }
@@ -1962,11 +2037,13 @@ function pickReportFiles(fallback) {
 /** 「選檔案」：照片當單據讀，其他的當營收、薪資檔認 */
 function takeFiles(files) {
   const all = [...files], pic = all.filter(isPhoto), rest = all.filter(f => !isPhoto(f));
-  if (pic.length) addFiles(pic);
-  if (rest.length) reportFlow(rest);
+  if (!pic.length) reportFlow(rest);
+  else addFiles(pic, () => takeFiles(all)).then(ok => { if (ok && rest.length) reportFlow(rest); });
 }
 
 async function reportFlow(files, fallback) {
+  const nPdf = files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf').length; // CSV 在手機上算，不花錢
+  if (nPdf && !await afford(nPdf * per('report'), `這 ${nPdf} 份 PDF`, () => reportFlow(files, fallback))) return;
   openDlg('上傳營收、薪資', busyHtml('讀檔案中…'));
   const reps = [], bad = [];
   for (const [i, f] of files.entries()) {
@@ -2371,7 +2448,7 @@ async function mockSheet(body) {
   if (body.action === 'revenue') { m.rev[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'salaryFile') { m.sal[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'insurance') { (m.ins = m.ins || {})[body.month] = body.amount; return done({ ok: true }); }
-  if (body.action === 'credit') { if (body.set !== undefined) m.credit = { base: body.set, used: 0, at: new Date().toISOString() }; else if (m.credit) m.credit.used += body.add; return done({ ok: true, credit: m.credit || null }); }
+  if (body.action === 'credit') { if (body.set !== undefined) m.credit = { base: body.set, used: 0, at: new Date().toISOString() }; else if (m.credit) m.credit.used += body.add || 0; return done({ ok: true, credit: m.credit || null }); }
   if (body.action === 'attach') { body.targets.forEach(t => { const x = m.recorded.find(y => y.hash === t.hash); if (x && !x.photo) x.photo = 'https://drive.google.com/file/d/demo-new'; }); if (body.stmt?.fill) m.stmts[body.stmt.month + '|' + body.stmt.vendor] = body.stmt.amount; return done({ ok: true }); }
   if (body.action === 'photo') return { ok: true, mime: 'image/jpeg', data: '' };
   if (body.action === 'salary') {
@@ -2498,6 +2575,11 @@ async function boot() {
   $('#btn-clear-written').onclick = () => { if (confirm('清掉手機上「最近寫入」的紀錄？（試算表不受影響）')) { store.set('history', []); toast('清掉了'); } };
   for (const id of ['#in-camera', '#in-album']) {
     $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+    $(id).onclick = e => { // 連一張都不夠：拍之前就先說，不要白拍
+      if (!shortBy(per(cfg().model))) return;
+      e.preventDefault();
+      afford(per(cfg().model), '拍照', null).then(ok => { if (ok) toast('餘額更新了，再按一次就可以拍'); });
+    };
   }
   $('#in-file').onchange = e => { takeFiles(e.target.files); e.target.value = ''; };
   $('#in-hint').value = store.get('hintDraft', '');

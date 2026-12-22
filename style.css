@@ -512,6 +512,13 @@ body[data-page=review] .toast { bottom: calc(env(safe-area-inset-bottom) + 92px)
 .dlg-busy::before { content: ""; width: 34px; height: 34px; border-radius: 50%; border: 3px solid var(--bg-2); border-top-color: var(--ink); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }
 .dlg-note { font-size: .84rem; margin: 8px 0; }
+.short-lead { margin: 0 0 12px; }
+.short { margin: 0 0 16px; border-top: 2px solid var(--ink); }
+.short div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.short dd { margin: 0; text-align: right; } .short small { margin-left: 8px; font-size: .84rem; color: var(--muted); }
+.short .gap { font-weight: 700; } .short .gap .amt { font-size: 1.4rem; color: var(--seal); }
+.short + .big-btn + .f { margin-top: 18px; }
+.top-chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
 .dlg-steps { padding-left: 1.3em; font-size: .92rem; }
 .dlg-steps li { margin-bottom: 6px; }
 .dlg .f + .warns, .dlg .f + .rv-bd { margin-top: 12px; }
