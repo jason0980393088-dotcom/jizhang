@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.2';
+const VER = '1.8.3';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -729,11 +729,81 @@ function renderReview() {
   list.forEach((it, i) => {
     let el = box.querySelector(`[data-id="${it.id}"]`);
     if (!el) el = slideEl(it);
-    else if (el.dataset.sig !== slideSig(it, rec) && !(el.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'))) { const y = el.scrollTop, nu = slideEl(it); el.replaceWith(nu); nu.scrollTop = y; el = nu; }
+    else if (el.dataset.sig !== slideSig(it, rec) && !(el.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'))) el = swapSlide(el, it);
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
   });
   $('#review-empty').hidden = list.length > 0;
   updatePager();
+}
+
+/** 換掉卡片內容，但停在原本捲到的地方 */
+function swapSlide(old, it) {
+  const el = slideEl(it), y = old.querySelector('.body').scrollTop;
+  old.replaceWith(el); el.querySelector('.body').scrollTop = y;
+  return el;
+}
+
+// ───────── 照片直接放大縮小：兩指捏、放大後一指拖、點兩下放大或還原（電腦用滾輪捏合、滑鼠拖） ─────────
+const zooms = new Map(); // 每張放大到哪裡，卡片重畫也不會跑掉
+function zoomable(shot, key) {
+  const img = shot.querySelector('.photo'), MAX = 6;
+  let z = zooms.get(key) || { s: 1, x: 0, y: 0 }, last = null, tap = null;
+  const draw = () => {
+    const W = shot.clientWidth, H = shot.clientHeight;
+    z.s = Math.min(MAX, Math.max(1, z.s));
+    if (W && H) { // 不要拖出照片外面
+      const k = img.naturalWidth ? Math.min(W / img.naturalWidth, H / img.naturalHeight) : 0, w = k ? img.naturalWidth * k : W, h = k ? img.naturalHeight * k : H;
+      const fit = (p, box, len) => { const o = (box - len) / 2; return len * z.s <= box ? (box - len * z.s) / 2 - o * z.s : Math.min(-o * z.s, Math.max(box - (o + len) * z.s, p)); };
+      z.x = z.s === 1 ? 0 : fit(z.x, W, w); z.y = z.s === 1 ? 0 : fit(z.y, H, h);
+    }
+    img.style.transform = z.s === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+    shot.classList.toggle('zoomed', z.s > 1);
+    z.s > 1 ? zooms.set(key, z) : zooms.delete(key);
+  };
+  const at = (cx, cy) => { const b = shot.getBoundingClientRect(); return [cx - b.left, cy - b.top]; };
+  /** 以 (px, py) 為中心放大到 s 倍 */
+  const zoomTo = (s, px, py) => { s = Math.min(MAX, Math.max(1, s)); z.x = px - (px - z.x) * s / z.s; z.y = py - (py - z.y) * s / z.s; z.s = s; draw(); };
+  const smooth = () => { img.classList.add('ease'); setTimeout(() => img.classList.remove('ease'), 260); };
+  const toggle = (px, py) => { smooth(); zoomTo(z.s > 1 ? 1 : 2.5, px, py); };
+  const read = ts => { const [x, y] = at(ts[0].clientX, ts[0].clientY); if (ts.length < 2) return { n: 1, x, y }; const [u, v] = at(ts[1].clientX, ts[1].clientY); return { n: 2, x: (x + u) / 2, y: (y + v) / 2, d: Math.max(1, Math.hypot(x - u, y - v)) }; };
+  shot.addEventListener('touchstart', e => {
+    if (e.target.closest('button')) return;
+    last = read(e.touches);
+    tap = e.touches.length === 1 ? { ...last, t: Date.now(), prev: tap } : null;
+    if (last.n === 2 && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  shot.addEventListener('touchmove', e => {
+    if (!last) return;
+    const p = read(e.touches);
+    if (tap && Math.hypot(p.x - tap.x, p.y - tap.y) > 10) tap = null;
+    if (p.n !== last.n) { last = p; return; }
+    if (p.n === 1 && z.s === 1) return; // 沒放大時，左右滑還是換下一張
+    if (e.cancelable) e.preventDefault();
+    z.x += p.x - last.x; z.y += p.y - last.y;
+    if (p.n === 2) zoomTo(z.s * p.d / last.d, p.x, p.y); else draw();
+    last = p;
+  }, { passive: false });
+  const end = e => {
+    if (e.touches.length) { last = read(e.touches); return; }
+    last = null;
+    if (z.s > 1 && z.s < 1.08) { smooth(); z.s = 1; draw(); }
+    if (!tap || Date.now() - tap.t > 300) { tap = null; return; }
+    const p = tap.prev;
+    if (e.type === 'touchend' && p && tap.t - p.t < 350 && Math.hypot(p.x - tap.x, p.y - tap.y) < 40) { if (e.cancelable) e.preventDefault(); toggle(tap.x, tap.y); tap = null; } else tap.prev = null;
+  };
+  shot.addEventListener('touchend', end); shot.addEventListener('touchcancel', end);
+  shot.addEventListener('dblclick', e => { if (!e.target.closest('button')) toggle(...at(e.clientX, e.clientY)); });
+  shot.addEventListener('wheel', e => { if (!e.ctrlKey && z.s === 1) return; e.preventDefault(); if (e.ctrlKey) zoomTo(z.s * Math.exp(-e.deltaY / 120), ...at(e.clientX, e.clientY)); else { z.x -= e.deltaX; z.y -= e.deltaY; draw(); } }, { passive: false });
+  shot.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse' || e.button || z.s === 1 || e.target.closest('button')) return;
+    e.preventDefault(); shot.setPointerCapture(e.pointerId);
+    let x = e.clientX, y = e.clientY;
+    const mv = m => { z.x += m.clientX - x; z.y += m.clientY - y; x = m.clientX; y = m.clientY; draw(); };
+    shot.addEventListener('pointermove', mv); shot.addEventListener('lostpointercapture', () => shot.removeEventListener('pointermove', mv), { once: true });
+  });
+  shot.querySelector('.fit').onclick = () => { smooth(); zoomTo(1, 0, 0); };
+  img.onload = draw; new ResizeObserver(draw).observe(shot);
+  draw();
 }
 
 function updatePager() {
@@ -747,10 +817,7 @@ function updatePager() {
 function refresh(it) {
   if (location.hash === '#review') {
     const old = $('#slides').querySelector(`[data-id="${it.id}"]`);
-    if (old) { // 換掉內容，但停在原本捲到的地方
-      const el = slideEl(it), y = old.scrollTop, y2 = old.querySelector('.body').scrollTop;
-      old.replaceWith(el); el.scrollTop = y; el.querySelector('.body').scrollTop = y2;
-    }
+    if (old) swapSlide(old, it);
     renderReview();
   }
   if (!location.hash || location.hash === '#home') renderHome();
@@ -823,8 +890,9 @@ function slideEl(it) {
   }
   const by = it.model && d ? `<p class="muted read-by">由 ${it.model.includes('opus') ? 'Opus' : 'Sonnet'} 讀取</p>` : '';
   const k = by ? body.lastIndexOf('<div class="actions">') : -1; // 放在按鈕前面，按鈕才會貼在最下面
-  el.innerHTML = `<div class="shot ${it.status === 'reading' ? 'reading' : ''}"><img class="photo" alt="單據照片，按一下放大" src="${photoUrl(it)}">${locked ? `<span class="stamp${it._stamp ? ' land' : ''}" aria-hidden="true">確認</span>` : ''}</div>
+  el.innerHTML = `<div class="shot ${it.status === 'reading' ? 'reading' : ''}"><img class="photo" alt="單據照片，兩指可以放大" draggable="false" src="${photoUrl(it)}"><button class="fit" type="button">看整張</button>${locked ? `<span class="stamp${it._stamp ? ' land' : ''}" aria-hidden="true">確認</span>` : ''}</div>
     <div class="body">${k < 0 ? body + by : body.slice(0, k) + by + body.slice(k)}</div>`;
+  zoomable(el.querySelector('.shot'), it.id + '|' + (it.v || 0));
   return el;
 }
 
@@ -856,29 +924,31 @@ function statementBody(it) {
   const d = it.data, locked = it.status === 'confirmed', dis = locked ? 'disabled' : '';
   const vOpts = vendors().map(v => `<option value="${esc(v.name)}">`).join('');
   const plan = stmtPlan(it), of = (...s) => plan.filter(p => s.includes(p.state)), sum = a => a.reduce((t, p) => t + (p.a || 0), 0);
-  const line = (p, extra) => `<li><span class="amt">${esc(p.dt.slice(5).replace('-', '/') || '—')}</span>　${p.x.kind === '退空瓶' ? '退空瓶' : esc(p.x.doc_no || '（無單號）')}<span class="amt">${money(p.a)}</span>${extra || ''}</li>`;
-  const neu = of('new'), buy = neu.filter(p => p.a > 0), back = neu.filter(p => p.a < 0), diff = of('diff'), bat = of('batch'), done = of('done'), un = of('unclear');
+  const neu = of('new'), done = of('done', 'batch'), diff = of('diff'), un = of('unclear');
+  // 使用者不用自己算：進貨、退空瓶各加好，減完直接跟總單上印的總額比
+  const back = plan.filter(p => p.x.kind === '退空瓶'), other = plan.filter(p => p.x.kind === '其他'), buy = plan.filter(p => !back.includes(p) && !other.includes(p));
   const all = sum(plan), t = num(d.total), gap = t === null ? null : Math.round(t - all);
-  const sec = (cls, h, list, extra) => list.length ? `<p class="stmt-h ${cls}">${h}</p><ul class="stmt-list">${list.map(p => line(p, extra && extra(p))).join('')}</ul>` : '';
+  const months = [...new Set(plan.map(p => p.dt.slice(0, 7)).filter(Boolean))].sort();
+  const row = (name, list) => list.length ? `<div><dt>${name}<small>${list.length} 筆</small></dt><dd class="amt">${money(sum(list))}</dd></div>` : '';
+  const TAG = { done: '記過了', batch: '這批有拍', diff: '金額不同', unclear: '看不清楚' };
+  const line = p => `<li class="${p.state}"><span class="amt">${esc(p.dt.slice(5).replace('-', '/') || '—')}</span><span class="no">${esc(p.x.doc_no || '（無單號）')}</span>${p.x.kind === '退空瓶' ? '<b class="back">退瓶</b>' : ''}${TAG[p.state] ? `<b>${TAG[p.state]}</b>` : ''}<span class="amt">${p.a === null ? '—' : money(p.a)}</span>${p.state === 'diff' ? `<small>試算表記 ${money(p.s.amount)}，不會動，請自己到看帳改</small>` : ''}</li>`;
   const reading = [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length;
   return `<span class="status ${locked ? 'confirmed' : 'ready'}">${locked ? '總單，已確認' : '總單'}</span>${it.pages ? `<span class="status joined">${it.pages.length} 頁接成一張</span>` : ''}
-    <ul class="warns">${!d.vendor ? '<li class="bad">先填廠商名稱，才能比對</li>' : ''}${!plan.length ? '<li class="bad">沒有讀到一筆一筆的明細，請重讀或重拍</li>' : ''}${gap ? `<li class="bad">每一筆加起來 ${money(all)}，總額是 ${money(t)}，差 ${money(gap)}。可能有一行讀錯，請看照片</li>` : ''}${un.length ? `<li class="bad">有 ${un.length} 筆看不清楚，不會記：請重讀或自己補</li>` : ''}${reading ? `<li class="warn">還有 ${reading} 張單據在讀，等讀完再確認比較準</li>` : ''}</ul>
+    <ul class="warns">${!d.vendor ? '<li class="bad">先在下面填廠商名稱，才能比對</li>' : ''}${!plan.length ? '<li class="bad">沒有讀到一筆一筆的明細，請重讀或重拍</li>' : ''}${un.length ? `<li class="bad">有 ${un.length} 筆看不清楚，不會記：請重讀或自己補</li>` : ''}${diff.length ? `<li class="bad">有 ${diff.length} 筆單號一樣、金額跟試算表不同，不會動它</li>` : ''}${reading ? `<li class="warn">還有 ${reading} 張單據在讀，等讀完再確認比較準</li>` : ''}</ul>
+    <div class="stmt">
+      <p class="stmt-who"><b>${esc(d.vendor)}</b>${d.period_from ? `<span class="muted">${esc(d.period_from.replace(/-/g, '/'))}～${esc((d.period_to || '').replace(/-/g, '/'))}</span>` : ''}</p>
+      <dl class="stmt-calc">
+        ${row('進貨', buy)}${row('退空瓶', back)}${row('其他', other)}
+        <div class="sum"><dt>算出來</dt><dd class="amt">${money(all)}</dd></div>
+        ${gap === null ? '<div class="no"><dt>總單上的總額沒讀到，請對照片</dt></div>' : gap ? `<div class="no"><dt>總單印的是 ${money(t)}，差 ${money(gap)}<small>可能有一行讀錯，請對照片</small></dt></div>` : `<div class="ok"><dt>${icon('ok')}跟總單的總額一樣</dt></div>`}
+      </dl>
+      ${months.length > 1 ? `<p class="muted stmt-note">${months.map(m => `${Number(m.slice(5))} 月 ${money(sum(plan.filter(p => p.dt.startsWith(m))))}`).join('、')}（退瓶已經扣掉）</p>` : ''}
+      <p class="stmt-h">照總單的順序<small>${[neu.length ? `這次補記 ${neu.length} 筆` : '', done.length ? `跳過 ${done.length} 筆` : ''].filter(Boolean).join('，')}</small></p>
+      <ul class="stmt-list">${plan.map(line).join('')}</ul>
+    </div>
     <div class="f grid2">
       <label class="full">廠商<input data-sfield="vendor" list="vl-${it.id}" value="${esc(d.vendor)}" ${dis}><datalist id="vl-${it.id}">${vOpts}</datalist></label>
       <label class="full">總單總額<input class="total" data-sfield="total" inputmode="decimal" value="${esc(d.total ?? '')}" ${dis}></label>
-    </div>
-    ${d.period_from ? `<p class="muted stmt-period">帳款期間 ${esc(d.period_from.replace(/-/g, '/'))}～${esc((d.period_to || '').replace(/-/g, '/'))}，共 ${plan.length} 筆</p>` : ''}
-    <div class="stmt">
-      <div class="stmt-sum">
-        <div><b>記過了</b><span class="amt">${done.length + bat.length} 筆</span><small>自動跳過</small></div>
-        <div><b>這次補記</b><span class="amt">${money(sum(buy))}</span><small>${buy.length} 筆</small></div>
-        <div><b>退空瓶</b><span class="amt">${money(sum(back))}</span><small>${back.length} 筆</small></div>
-      </div>
-      ${sec('bad', `單號一樣、金額不同（${diff.length} 筆，不會動，請自己到看帳改）`, diff, p => `<small>試算表記 ${money(p.s.amount)}</small>`)}
-      ${sec('warn', `還沒記過，會補記（${buy.length} 筆）`, buy)}
-      ${sec('warn', `退空瓶，會扣掉（${back.length} 筆）`, back)}
-      ${bat.length ? `<details class="stmt-ok"><summary>這批有拍單據，照單據記 ${bat.length} 筆</summary><ul class="stmt-list">${bat.map(p => line(p)).join('')}</ul></details>` : ''}
-      ${done.length ? `<details class="stmt-ok"><summary>之前記過了，跳過 ${done.length} 筆</summary><ul class="stmt-list">${done.map(p => line(p)).join('')}</ul></details>` : ''}
     </div>
     <p class="muted stmt-note">每一筆照自己的日期記到那個月。之後再拍到同一張單據，也不會重複記。</p>${locked ? '' : tellBox(it)}
     <div class="actions">${locked ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
@@ -2432,12 +2502,8 @@ async function boot() {
   const slides = $('#slides');
   slides.addEventListener('input', onEdit);
   slides.addEventListener('change', onEdit);
-  slides.addEventListener('click', e => {
-    if (e.target.classList.contains('photo')) { $('#viewer-img').src = e.target.src; $('#viewer').hidden = false; return; }
-    onAct(e);
-  });
+  slides.addEventListener('click', onAct);
   slides.addEventListener('scroll', () => { clearTimeout(slides._t); slides._t = setTimeout(updatePager, 80); });
-  $('#viewer-close').onclick = () => { $('#viewer').hidden = true; };
   window.addEventListener('hashchange', route);
 
   try {
