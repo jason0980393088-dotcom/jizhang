@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.11.2';
+const VER = '1.11.3';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -2867,7 +2867,7 @@ async function salaryFlow(month) {
 // ───────── 勞健保：打繳款單上的金額 ─────────
 const sameAmt = (a, b) => a > 0 && b !== null && Math.abs(a - b) < 1; // 帳上已經是這個數字，不用再寫
 const INS = '勞健保（公司負擔）';
-const INS_PARTS = [['labor', '勞保'], ['health', '健保'], ['pension', '勞退'], ['self', '員工自己付的']];
+const INS_PARTS = [['bill', '勞保＋健保＋勞退'], ['self', '員工自己付的']];
 /** 那個月記了多少：手打的、拍單據的分開 */
 function insNow(month) {
   const m = (books()?.months || []).find(x => x.month === month);
@@ -2878,10 +2878,11 @@ function insNow(month) {
 
 function insuranceFlow(month) {
   month = month || missingMonths(INS).pop() || prevMonth();
-  const last = store.get('insLast', null);
-  const field = ([k, t]) => `<label>${t}${k === 'self' ? '<small class="in-l">從薪水扣掉的</small>' : ''}<input data-e="${k}" inputmode="numeric" autocomplete="off" placeholder="0"></label>`;
+  let last = store.get('insLast', null);
+  if (last && last.bill === undefined) last = { bill: (last.labor || 0) + (last.health || 0) + (last.pension || 0), self: last.self || 0 }; // 以前分四格記的
+  const field = ([k, t]) => `<label>${t}<input data-e="${k}" inputmode="numeric" autocomplete="off" placeholder="0"></label>`;
   const read = () => Object.fromEntries(INS_PARTS.map(([k]) => [k, num(dlgVal(k)) || 0]));
-  const sum = p => p.labor + p.health + p.pension - p.self;
+  const sum = p => p.bill - p.self;
   const paint = () => {
     const m = dlgVal('month').replace('-', '.'), p = read(), t = sum(p), any = INS_PARTS.some(([k]) => p[k]);
     const now = isMon(m) ? insNow(m) : { typed: 0, slips: 0, n: 0 }, w = [];
@@ -2905,7 +2906,7 @@ function insuranceFlow(month) {
     ${last ? `<button class="small-btn full-btn" id="ins-again" data-dlg="again">跟上次一樣（公司負擔 ${money(sum(last))}）</button>` : ''}
     <p class="ins-total"><span>公司負擔</span><b class="amt" id="ins-sum">$0</b></p>
     <ul class="warns" id="ins-warn"></ul>
-    <p class="muted dlg-note">照三張繳款單的總額打。單子上包含員工自己付的那份，薪資已經算過了，所以要扣掉。</p>
+    <p class="muted dlg-note">左邊打三張繳款單加起來的總額，右邊打從薪水扣掉的。員工那份已經算在薪資裡，所以要扣掉。</p>
     <div class="actions"><button class="big-btn ok-btn" data-dlg="save" disabled>寫入勞健保</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
     input: paint, change: paint,
     again: () => { INS_PARTS.forEach(([k]) => { $(`#dlg-body [data-e=${k}]`).value = last[k] || ''; }); paint(); },
