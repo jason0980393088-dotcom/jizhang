@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.10';
+const VER = '1.9.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -335,6 +335,7 @@ async function ping(quiet) {
   try {
     const asked = Date.now(), j = await callSheet({ action: 'ping' });
     store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, fixed: j.fixed || null, asked, at: Date.now() });
+    if (j.cleared > store.get('cleared', 0)) { store.set('history', store.get('history', []).filter(h => (h.at || 0) > j.cleared)); store.set('cleared', j.cleared); booksStale(); }
     connStatus(`已連線：${j.name}，${(j.vendors || []).length} 家廠商`, 'ok');
     if (!location.hash || location.hash === '#home') { $('#title').textContent = j.name; renderHome(); }
     if (location.hash === '#review') renderReview();
@@ -672,7 +673,7 @@ async function claudeReadImage(b64, mime, model, hint) {
       role: 'user',
       content: [
         { type: 'image', source: { type: 'base64', media_type: mime || 'image/jpeg', data: b64 } },
-        { type: 'text', text: '請讀這張照片上的單據。' + (hint && hint.trim() ? `\n\n使用者的提醒：\n${hint.trim()}` : '') },
+        { type: 'text', text: `請讀這張照片上的單據。今天是 ${dayStr(new Date())}（民國 ${new Date().getFullYear() - 1911} 年），單據大多是最近幾個月的，年份請看清楚；單據上沒寫年份，就用離今天最近、已經過了的那一年。` + (hint && hint.trim() ? `\n\n使用者的提醒：\n${hint.trim()}` : '') },
       ],
     }],
   });
@@ -755,14 +756,15 @@ function fixedClash(d) {
 
 function renderFixed() {
   const L = fixedList(), box = $('#fixed-box'), cur = ymOf(new Date());
-  const html = !L || !L.length ? '' : `<h2 class="sub">固定費用<small>每個月自動算，按一下可以改</small></h2><ul class="fixed">${L.map(x => {
+  const html = !L ? '' : `<h2 class="sub">固定費用<small>每個月自動算，按一下可以改</small></h2><ul class="fixed">${L.map(x => {
     const now = fixedAt(x, cur), past = x.list.filter(y => y.from <= cur && y.from > '0000.00').pop(), next = x.list.filter(y => y.from > cur);
     const t = [];
-    if (!now) t.push(past ? `${monShort(past.from)}起取消，有單子才記` : '沒有固定金額，有單子才記');
+    if (!now && !past && next.length) { /* 還沒開始，下面會寫從哪個月起 */ }
+    else if (!now) t.push(past ? `${monShort(past.from)}起取消，有單子才記` : '沒有固定金額，有單子才記');
     else if (past) t.push(`${monShort(past.from)}起是這個價錢`);
-    next.forEach(y => t.push(`<b>${monShort(y.from)}起${y.amount ? '改 ' + money(y.amount) : '取消'}</b>`));
-    return `<li><button data-fixed="${esc(x.name)}" class="${now ? '' : 'off'}"><span class="fx-n">${esc(x.name)}${t.length ? `<small>${t.join('<br>')}</small>` : ''}</span><span class="${now ? 'amt' : 'fx-off'}">${now ? money(now) : '已取消'}</span>${icon('next')}</button></li>`;
-  }).join('')}</ul>`;
+    next.forEach(y => t.push(`<b>${monShort(y.from)}起${y.amount ? (now || past ? '改 ' : '') + money(y.amount) : '取消'}</b>`));
+    return `<li><button data-fixed="${esc(x.name)}" class="${now ? '' : 'off'}"><span class="fx-n">${esc(x.name)}${t.length ? `<small>${t.join('<br>')}</small>` : ''}</span><span class="${now ? 'amt' : 'fx-off'}">${now ? money(now) : !past && next.length ? '還沒開始' : '已取消'}</span>${icon('next')}</button></li>`;
+  }).join('')}<li><button data-fixed-add class="fx-add">${icon('plus')}<span class="fx-n">新增固定項目</span></button></li></ul>`;
   if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
 }
 
@@ -812,11 +814,55 @@ function fixedFlow(name, opt = {}) {
     <ul class="fx-list" id="fx-list"></ul>
     <ul class="warns" id="fx-warn"></ul>
     <p class="muted dlg-note">取消之後不會再自動算，拍到單子才記。沒取消的，拍到一樣金額的單子會自動跳過。</p>
-    <div class="actions"><button class="big-btn ok-btn" data-dlg="save" disabled></button><button class="big-btn" data-dlg="close">不改</button></div>`, {
+    <div class="actions"><button class="big-btn ok-btn" data-dlg="save" disabled></button><button class="big-btn" data-dlg="close">不改</button></div>
+    ${!now && !next.length ? '<button class="link-btn full" data-dlg="remove">不用了，從清單拿掉</button>' : ''}`, {
+    remove: btn => send(btn, { remove: true }, `${name}從清單拿掉了`),
     input: paint, change: paint,
     price: () => { stop = false; paint(); }, stop: () => { stop = true; paint(); },
     drop: btn => send(btn, { drop: btn.dataset.from }, `拿掉了，${name}維持原本的`),
     save: btn => { const from = dlgVal('from'), a = amount(); send(btn, { from, amount: a }, stop ? `${name}：${monShort(from)}起取消` : `${name}：${monShort(from)}起 ${money(a)}`); },
+  });
+  paint();
+}
+
+/** 新增一個每個月固定的項目：名稱、金額、從哪個月開始 */
+function fixedAdd() {
+  const cur = ymOf(new Date()), used = (fixedList() || []).map(x => x.name), pages = (books()?.months || []).filter(m => m.month >= FIRST_NEW);
+  const sug = cats().filter(c => !isFood(c) && !used.includes(c) && c !== INS), opts = [];
+  for (let i = mIdx(FIRST_NEW); i <= mIdx(cur) + 12; i++) opts.push(mName(i));
+  const nm = () => dlgVal('name').trim(), amt = () => num(dlgVal('amount').replace(/[^\d.]/g, ''));
+  const paint = () => {
+    const n = nm(), a = amt(), from = dlgVal('from'), dup = used.includes(n), ok = n && !dup && a > 0;
+    $('#dlg-body').querySelectorAll('[data-dlg=pick]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.n === n)));
+    const w = [], hit = pages.filter(m => m.month >= from && m.slips.some(s => s.category === n));
+    if (dup) w.push(['bad', `「${n}」已經在清單裡了，回首頁按它就能改`]);
+    if (ok) hit.forEach(m => w.push(['warn', `${monShort(m.month)}已經有「${n}」的單子 ${money(m.slips.filter(s => s.category === n).reduce((t, s) => t + s.amount, 0))}，固定費用會再加上去。如果是同一筆，請從下個月開始`]));
+    if (ok && !hit.length) w.push(['ok-li', `${monShort(from)}起，每個月自動算 ${money(a)}`]);
+    $('#fx-warn').innerHTML = w.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('');
+    const b = $('#dlg-body').querySelector('[data-dlg=save]');
+    b.disabled = !ok; b.textContent = !n ? '先打名稱' : dup ? '已經有了' : !(a > 0) ? '先打金額' : `新增「${n}」`;
+  };
+  openDlg('新增固定項目', `<div class="f grid2">
+      <label class="full">名稱<input data-e="name" maxlength="20" autocomplete="off" placeholder="例如：保全、清潔費"></label>
+      ${sug.length ? `<div class="full fx-sug" role="group" aria-label="常用的名稱">${sug.map(c => `<button type="button" class="small-btn" data-dlg="pick" data-n="${esc(c)}" aria-pressed="false">${esc(c)}</button>`).join('')}</div>` : ''}
+      <label class="full">金額（每個月）<input class="total" data-e="amount" inputmode="decimal" autocomplete="off"></label>
+      <label class="full">從哪個月開始<select data-e="from">${opts.map(m => `<option value="${m}" ${m === cur ? 'selected' : ''}>${monTxt(m)}${m === cur ? '（這個月）' : ''}</option>`).join('')}</select></label>
+    </div>
+    <ul class="warns" id="fx-warn"></ul>
+    <p class="muted dlg-note">之後拍到同一類、一樣金額的單子會自動跳過，不會重複算。</p>
+    <div class="actions"><button class="big-btn ok-btn" data-dlg="save" disabled></button><button class="big-btn" data-dlg="close">不新增</button></div>`, {
+    input: paint, change: paint,
+    pick: b => { $('#dlg-body').querySelector('[data-e=name]').value = b.dataset.n; paint(); },
+    save: async btn => {
+      const name = nm(), from = dlgVal('from'), amount = amt();
+      btn.disabled = true; btn.textContent = '寫入中…';
+      try {
+        const j = await callSheet({ action: 'fixed', add: true, name, from, amount }), i = store.get('info', null);
+        if (i) { i.fixed = j.fixed; store.set('info', i); }
+        closeDlg(); toast(`新增了：${name} ${money(amount)}，${monShort(from)}起`, 3500);
+        renderHome(); reloadBooks(); ping(true);
+      } catch (e) { paint(); toast('沒新增到：' + e.message, 4500); }
+    },
   });
   paint();
 }
@@ -839,6 +885,40 @@ const recordedAll = () => {
   return out;
 };
 const near = (a, b) => a !== null && b !== null && Math.abs(a - b) < 1;
+
+// ───────── 年份檢查：年份怪怪的先停下來問，不寫進試算表 ─────────
+const dayStr = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const firstDay = () => FIRST_NEW.replace('.', '-') + '-01'; // 這天以前鎖定了
+const lastDay = () => { const d = new Date(); d.setDate(d.getDate() + 31); return dayStr(d); }; // 月底開下個月的單，還算正常
+/** 同一個月日，最近的那一年。鎖定以前的回空字串 */
+function bestYear(day) {
+  for (let y = new Date().getFullYear() + 1; y >= 2026; y--) { const x = y + day.slice(4); if (x <= lastDay()) return x >= firstDay() ? x : ''; }
+  return '';
+}
+const datesOf = d => (d.doc_type === '對帳單' ? [...d.statement_lines.map(x => normDate(x.date)), normDate(d.period_to), normDate(d.period_from)] : [normDate(d.date)]).filter(Boolean);
+/** 沒問題回 null。year＝年份可能讀錯（keep：照原本的也記得進去）；lock＝9 月以前，已經鎖定 */
+function yearIssue(it) {
+  const d = it.data;
+  if (!d || it.status !== 'ready') return null;
+  const all = datesOf(d), off = all.filter(x => { const b = bestYear(x); return b && b !== x; });
+  if (off.length && it.yearOk !== off.join()) return { kind: 'year', from: off[0], to: bestYear(off[0]), sig: off.join(), keep: off.every(x => x >= firstDay() && x <= lastDay()) };
+  if (all.length && all.every(x => x < firstDay())) return { kind: 'lock', from: all[0] };
+  return null;
+}
+/** 整張單的年份一起改（總單的每一行、期間也是） */
+function shiftYear(d, from, to) {
+  const f = v => { const x = normDate(v); return x && x.slice(0, 4) === from.slice(0, 4) ? to.slice(0, 4) + x.slice(4) : v; };
+  if (d.date) d.date = f(d.date);
+  if (d.period_from) d.period_from = f(d.period_from);
+  if (d.period_to) d.period_to = f(d.period_to);
+  d.statement_lines.forEach(x => { if (x.date) x.date = f(x.date); });
+}
+const slashDay = x => x.replace(/-/g, '/');
+const yearHtml = y => `<span class="status ready">${y.kind === 'lock' ? '9 月以前，已鎖定' : '年份對嗎？'}</span><div class="clash">${y.kind === 'lock'
+  ? `<p>日期是 ${slashDay(y.from)}。2026 年 9 月以前已經鎖定，這張不能記。</p><p class="muted">日期讀錯的話，重讀一次或在下面改。</p>`
+  : `<p>日期讀到 ${slashDay(y.from)}，是 ${slashDay(y.to)} 嗎？</p><p class="muted">還沒寫進試算表。兩個都不對的話，重讀一次或在下面改日期。</p>`}</div>`;
+const yearActions = y => y.kind === 'lock' ? '<div class="actions"><button class="big-btn del-btn full" data-act="delete">不要</button></div>'
+  : `<div class="actions pick"><button class="big-btn" data-act="year-fix">改成<b class="amt">${y.to.slice(0, 4)} 年</b></button>${y.keep ? `<button class="big-btn" data-act="year-keep">沒錯，就是<b class="amt">${y.from.slice(0, 4)} 年</b></button>` : '<button class="big-btn del-btn" data-act="delete">不要</button>'}</div>`;
 
 /** 一定是重複的 → 回原因（自動跳過，不用確認）；不確定的回空字串，交給 checks 提醒 */
 function dupOf(it, rec) {
@@ -925,7 +1005,7 @@ function checks(it) {
 const reviewList = () => [...items.values()].filter(it => !['deleted', 'written', 'photo'].includes(it.status)).sort((a, b) => a.created - b.created);
 
 /** 這張卡片是照什麼判斷畫的。記過了沒、總單對到哪些，會因為別張單或試算表更新而變，變了就要重畫 */
-const slideSig = (it, rec) => [it.status, JSON.stringify(fixedList() || 0), clashSig(it, rec), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
+const slideSig = (it, rec) => [it.status, JSON.stringify(fixedList() || 0), JSON.stringify(yearIssue(it)), clashSig(it, rec), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
 
 function renderReview() {
   const list = reviewList(), rec = recordedAll();
@@ -1081,7 +1161,8 @@ function slideEl(it) {
     const newBox = typing && !locked ? `<div class="full cat-new"><label>新分類的名稱<input data-field="catnew" value="${esc(d.category || '')}" placeholder="例如：外燴、清潔工具"></label>
         <div class="cat-group">放在：<button type="button" data-act="catgroup" data-g="食材" aria-pressed="${g === '食材'}">食材成本</button><button type="button" data-act="catgroup" data-g="費用" aria-pressed="${g === '費用'}">營運費用</button></div></div>` : '';
     const vOpts = vendors().map(v => `<option value="${esc(v.name)}">`).join('');
-    const cl = locked ? null : clashOf(it);
+    const yi = yearIssue(it), cl = locked || yi ? null : clashOf(it);
+    if (yi) body = yearHtml(yi);
     if (cl) body = `<span class="status ready">單號一樣，金額不一樣</span>${clashHtml(it, cl)}`;
     body += `<ul class="warns">${checks(it).map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>
       <div class="f grid2">
@@ -1095,10 +1176,10 @@ function slideEl(it) {
       <div class="f"><label>備註（會寫進試算表）<textarea data-field="notes" ${dis}>${esc(it.notes || defaultNotes(d))}</textarea></label></div>${locked ? '' : tellBox(it)}
       ${!locked && d.part === 'rest' && !noKey(d.doc_no) ? '<button class="big-btn full" data-act="join-prev">接到前一張</button>' : ''}
       ${!locked && fixedClash(d) ? '<button class="big-btn full" data-act="unfix">不固定了，照單子記</button>' : ''}
-      <div class="actions${cl ? ' pick' : ''}">${locked
+      ${yi ? yearActions(yi) : `<div class="actions${cl ? ' pick' : ''}">${locked
         ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
         : cl ? `<button class="big-btn" data-act="pick-old">用${cl.o ? '另一張' : '之前的'}<b class="amt">${money(cl.amount)}</b></button><button class="big-btn" data-act="pick-this">用這張<b class="amt">${money(d.total)}</b></button>`
-        : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>`;
+        : `<button class="big-btn ok-btn" data-act="confirm">確認</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>`}`;
   }
   const by = it.model && d ? `<p class="muted read-by">由 ${it.model.includes('opus') ? 'Opus' : 'Sonnet'} 讀取</p>` : '';
   const k = by ? body.lastIndexOf('<div class="actions') : -1; // 放在按鈕前面，按鈕才會貼在最下面
@@ -1126,7 +1207,7 @@ function stmtPlan(it, rec) {
   pass(rs, used, (p, r) => r.date === p.dt && near(r.amount, p.a), 'done');
   const b = batch.map(o => ({ k: noKey(o.data.doc_no), date: normDate(o.data.date), amount: num(o.data.total) }));
   pass(b, usedB, (p, r) => (p.k && r.k === p.k) || (r.date === p.dt && near(r.amount, p.a)), 'batch');
-  out.forEach(p => { if (!p.state) p.state = p.a === null || !p.dt ? 'unclear' : p.a === 0 ? 'done' : 'new'; });
+  out.forEach(p => { if (!p.state) p.state = p.a === null || !p.dt ? 'unclear' : p.dt < firstDay() ? 'locked' : p.a === 0 ? 'done' : 'new'; });
   return out;
 }
 /** 帳款期間剛好在同一個月裡，才能跟試算表那個月的廠商合計比 */
@@ -1142,11 +1223,11 @@ function statementBody(it) {
   const all = sum(plan), t = num(d.total), gap = t === null ? null : Math.round(t - all);
   const months = [...new Set(plan.map(p => p.dt.slice(0, 7)).filter(Boolean))].sort();
   const row = (name, list) => list.length ? `<div><dt>${name}<small>${list.length} 筆</small></dt><dd class="amt">${money(sum(list))}</dd></div>` : '';
-  const TAG = { done: '記過了', batch: '這批有拍', diff: '金額不同', unclear: '看不清楚' };
+  const TAG = { locked: '已鎖定', done: '記過了', batch: '這批有拍', diff: '金額不同', unclear: '看不清楚' };
   const line = p => `<li class="${p.state}"><span class="amt">${esc(p.dt.slice(5).replace('-', '/') || '—')}</span><span class="no">${esc(p.x.doc_no || '（無單號）')}</span>${p.x.kind === '退空瓶' ? '<b class="back">退瓶</b>' : ''}${TAG[p.state] ? `<b>${TAG[p.state]}</b>` : ''}<span class="amt">${p.a === null ? '—' : money(p.a)}</span>${p.state === 'diff' ? `<small>試算表記的是 ${money(p.s.amount)}，要用哪一個？</small>${locked ? '' : `<span class="line-pick"><button class="small-btn" data-act="line-old" data-i="${p.i}">留試算表 ${money(p.s.amount)}</button><button class="small-btn" data-act="line-this" data-i="${p.i}">用總單 ${money(p.a)}</button></span>`}` : ''}</li>`;
-  const reading = [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length;
-  return `<span class="status ${locked ? 'confirmed' : 'ready'}">${locked ? '總單，已確認' : '總單'}</span>${it.pages ? `<span class="status joined">${it.pages.length} 頁接成一張</span>` : ''}
-    <ul class="warns">${!d.vendor ? '<li class="bad">先在下面填廠商名稱，才能比對</li>' : ''}${!plan.length ? '<li class="bad">沒有讀到一筆一筆的明細，請重讀或重拍</li>' : ''}${un.length ? `<li class="bad">有 ${un.length} 筆看不清楚，不會記：請重讀或自己補</li>` : ''}${diff.length ? `<li class="bad">有 ${diff.length} 筆單號一樣、金額不一樣，在下面選要用哪一個</li>` : ''}${reading ? `<li class="warn">還有 ${reading} 張單據在讀，等讀完再確認比較準</li>` : ''}</ul>
+  const reading = [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length, yi = yearIssue(it), lk = of('locked');
+  return `${yi ? yearHtml(yi) : ''}<span class="status ${locked ? 'confirmed' : 'ready'}">${locked ? '總單，已確認' : '總單'}</span>${it.pages ? `<span class="status joined">${it.pages.length} 頁接成一張</span>` : ''}
+    <ul class="warns">${!d.vendor ? '<li class="bad">先在下面填廠商名稱，才能比對</li>' : ''}${!plan.length ? '<li class="bad">沒有讀到一筆一筆的明細，請重讀或重拍</li>' : ''}${!yi && lk.length ? `<li class="warn">有 ${lk.length} 筆是 2026 年 9 月以前的，已經鎖定，不會記</li>` : ''}${un.length ? `<li class="bad">有 ${un.length} 筆看不清楚，不會記：請重讀或自己補</li>` : ''}${diff.length ? `<li class="bad">有 ${diff.length} 筆單號一樣、金額不一樣，在下面選要用哪一個</li>` : ''}${reading ? `<li class="warn">還有 ${reading} 張單據在讀，等讀完再確認比較準</li>` : ''}</ul>
     <div class="stmt">
       <p class="stmt-who"><b>${esc(d.vendor)}</b>${d.period_from ? `<span class="muted">${esc(d.period_from.replace(/-/g, '/'))}～${esc((d.period_to || '').replace(/-/g, '/'))}</span>` : ''}</p>
       <dl class="stmt-calc">
@@ -1163,13 +1244,14 @@ function statementBody(it) {
       <label class="full">總單總額<input class="total" data-sfield="total" inputmode="decimal" value="${esc(d.total ?? '')}" ${dis}></label>
     </div>
     <p class="muted stmt-note">每一筆照自己的日期記到那個月。之後再拍到同一張單據，也不會重複記。</p>${locked ? '' : tellBox(it)}
-    <div class="actions">${locked ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
-      : `<button class="big-btn ok-btn" data-act="stmt-save">${neu.length ? `確認，補記 ${neu.length} 筆` : '確認'}</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>`;
+    ${yi ? yearActions(yi) : `<div class="actions">${locked ? '<button class="big-btn full" data-act="unconfirm">改回待確認</button>'
+      : `<button class="big-btn ok-btn" data-act="stmt-save">${neu.length ? `確認，補記 ${neu.length} 筆` : '確認'}</button><button class="big-btn del-btn" data-act="delete">不要</button>`}</div>`}`;
 }
 
 function saveStatement(it) {
   const d = it.data, plan = stmtPlan(it);
   if (!String(d.vendor || '').trim()) { toast('請先填廠商'); return; }
+  if (yearIssue(it)) { refresh(it); toast('先看一下年份對不對'); return; }
   if (!plan.length) { toast('沒有讀到明細，請先重讀'); return; }
   const left = plan.filter(p => p.state === 'diff').length;
   if (left) { toast(`還有 ${left} 筆金額不一樣，先選要用哪一個`, 3500); $('#slides').querySelector(`[data-id="${it.id}"] .line-pick`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
@@ -1309,7 +1391,7 @@ function onEdit(e) {
     if (f === 'vendor') { const v = vendors().find(x => x.name === t.value); if (v && v.category) { d.category = v.category; t.closest('.slide').querySelector('[data-field=category]').value = v.category; } }
   } else return;
   const box = t.closest('.slide');
-  if (e.type === 'change' && !!box.querySelector('.clash') !== !!clashOf(it) || box.querySelector('.clash') && e.type === 'change' && t.dataset.field === 'total') { save(it); refresh(it); return; } // 改了單號或金額：要選的東西也跟著變
+  if (e.type === 'change' && !(t.dataset.field === 'date' && !/^2/.test(d.date || '')) && (!!box.querySelector('.clash') !== !!(yearIssue(it) || clashOf(it)) || box.querySelector('.clash') && ['total', 'date'].includes(t.dataset.field))) { save(it); refresh(it); return; } // 改了單號或金額：要選的東西也跟著變
   updateChecks(it, box);
   clearTimeout(saveTimer); saveTimer = setTimeout(() => save(it), 400);
 }
@@ -1347,6 +1429,11 @@ async function onAct(e) {
   }
   if (act === 'catgroup') { it.data.catGroup = b.dataset.g; save(it); refresh(it); return; }
   if (act === 'unconfirm') { if (doWrite.busy) { toast('正在寫入，等一下'); return; } it.status = 'ready'; it.queued = false; if (!confirmed().some(x => x.queued)) store.set('writeQueued', false); save(it); refresh(it); return; }
+  if (act === 'year-fix' || act === 'year-keep') {
+    const y = yearIssue(it);
+    if (y?.kind === 'year') { if (act === 'year-fix') shiftYear(it.data, y.from, y.to); else it.yearOk = y.sig; save(it); }
+    refresh(it); renderHome(); return;
+  }
   if (act === 'see-old' || act === 'see-this') { showPhoto(it, b.closest('.slide'), act === 'see-old'); return; }
   if (act === 'pick-old' || act === 'pick-this') { pickOne(it, act === 'pick-this', b); return; }
   if (act === 'line-old' || act === 'line-this') { pickLine(it, Number(b.dataset.i), act === 'line-this', b); return; }
@@ -1366,6 +1453,7 @@ function missing(it) {
 
 function confirmItem(it) {
   if (missing(it)) return;
+  if (yearIssue(it)) { refresh(it); toast('先看一下年份對不對'); return; }
   if (clashOf(it)) { refresh(it); toast('先選要用哪一個金額'); return; }
   const bad = checks(it).filter(([c, t]) => c === 'bad' && !t.startsWith('這批裡面'));
   if (bad.length && !confirm(bad.map(x => x[1]).join('\n') + '\n\n還是要確認這張嗎？')) return;
@@ -1458,7 +1546,7 @@ async function doWriteNow(list, auto) {
     it.targets = slips.map(({ month, date, vendor, no, hash }) => ({ month, date, vendor, no, hash }));
     if (isStmt(it)) {
       const d = it.data;
-      it.stmt = { month: (d.period_to || d.date || slips[0]?.date || ymOf(new Date())).slice(0, 7).replace(/[-/]/, '.'), vendor: d.vendor.trim(), amount: num(d.total), category: d.category, fill: stmtFill(d) && num(d.total) !== null,
+      it.stmt = { month: (d.period_to || d.date || slips[0]?.date || ymOf(new Date())).slice(0, 7).replace(/[-/]/, '.'), vendor: d.vendor.trim(), amount: num(d.total), category: d.category, fill: stmtFill(d) && num(d.total) !== null && normDate(d.period_to) >= firstDay(),
         period: d.period_from ? `${d.period_from.replace(/-/g, '/')}～${(d.period_to || '').replace(/-/g, '/')}` : '', note: `總單 ${d.statement_lines.length} 筆` };
       if (!slips.length) log.insertAdjacentHTML('beforeend', `<li class="ok">總單　${esc(d.vendor)}　每一筆都記過了</li>`);
     }
@@ -1766,6 +1854,7 @@ function renderCompare(months, cur) {
 const mIdx = m => { const [y, mm] = m.split('.').map(Number); return y * 12 + mm - 1; };
 const mName = i => `${Math.floor(i / 12)}.${pad2(i % 12 + 1)}`;
 const FIRST_NEW = '2026.10'; // 從這個月開始一張一張記
+const LOCKED = '2026 年 9 月以前已經鎖定，不能改';
 
 function reminders(onlyMonth) {
   const b = books();
@@ -2366,6 +2455,7 @@ async function reportFlow(files, fallback) {
           const [pick, amount] = picked();
           if (m2 === month && sameAmt(old, amount)) { show(i + 1); return; }
           if (!isMon(m2) || amount === null) { toast('月份和金額都要有'); return; }
+          if (m2 < FIRST_NEW) { toast(LOCKED, 4000); return; }
           btn.disabled = true; btn.textContent = '寫入中…';
           try {
             if (isRev) {
@@ -2420,7 +2510,7 @@ async function salaryFlow(month) {
   const mon = j.month || month;
   if (!mon) { setDlg('<p>打卡系統還沒有任何月結（每個月 1 號才會算上個月）。</p><div class="actions"><button class="big-btn full" data-dlg="close">關掉</button></div>'); return; }
   $('#dlg-title').textContent = `帶入 ${Number(mon.slice(5))} 月薪資`;
-  const list = [...new Set([...(j.months || []), mon])].sort().reverse();
+  const list = [...new Set([...(j.months || []).filter(m => m >= FIRST_NEW), mon])].sort().reverse();
   const picker = `<div class="f"><label>月份<small class="rp-why">點這裡可以換月份</small><select data-e="month">${list.map(m => `<option value="${esc(m)}" ${m === mon ? 'selected' : ''}>${esc(monTxt(m))}${plOf(m, '薪資') > 0 ? '（記過了）' : '（還沒記）'}</option>`).join('')}</select></label></div>`;
   const change = e => { if (e.target.dataset.e === 'month') salaryFlow(e.target.value); };
   if (!j.people.length) {
@@ -2472,15 +2562,17 @@ function insuranceFlow(month) {
   const paint = () => {
     const m = dlgVal('month').replace('-', '.'), p = read(), t = sum(p), any = INS_PARTS.some(([k]) => p[k]);
     const now = isMon(m) ? insNow(m) : { typed: 0, slips: 0, n: 0 }, w = [];
+    const lock = isMon(m) && m < FIRST_NEW;
+    if (lock) w.push(['bad', LOCKED]);
     if (t < 0) w.push(['bad', '員工自己付的比繳款單還多，請看一下有沒有打反']);
     const same = sameAmt(now.typed, t);
-    if (now.typed > 0) w.push(same ? ['ok-li', `${Number(m.slice(5))} 月的勞健保已經是 ${money(now.typed)}，一樣，不用再寫`] : ['bad', `${Number(m.slice(5))} 月的勞健保現在是 ${money(now.typed)}，寫入會蓋掉`]);
+    if (now.typed > 0 && !lock) w.push(same ? ['ok-li', `${Number(m.slice(5))} 月的勞健保已經是 ${money(now.typed)}，一樣，不用再寫`] : ['bad', `${Number(m.slice(5))} 月的勞健保現在是 ${money(now.typed)}，寫入會蓋掉`]);
     if (now.n) w.push(['', `這個月拍過 ${now.n} 張勞健保的單據，共 ${money(now.slips)}。這裡打的會再加上去，同一筆不要算兩次`]);
     $('#ins-sum').textContent = money(Math.max(0, t));
     $('#ins-warn').innerHTML = w.map(([c, x]) => `<li class="${c}">${esc(x)}</li>`).join('');
     $('#ins-again')?.toggleAttribute('hidden', any);
     const b = $('#dlg-body').querySelector('[data-dlg=save]');
-    b.disabled = !(t > 0) || !isMon(m) || same;
+    b.disabled = !(t > 0) || !isMon(m) || lock || same;
     b.textContent = same ? '不用再寫' : t > 0 ? `寫入勞健保 ${money(t)}` : '寫入勞健保';
   };
   openDlg('記勞健保', `<div class="f grid2">
@@ -2686,7 +2778,9 @@ async function mockSheet(body) {
   if (body.action === 'salaryFile') { m.sal[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'fixed') {
     m.fixed = mockFixed(m);
-    const x = m.fixed.find(y => y.name === body.name);
+    let x = m.fixed.find(y => y.name === body.name);
+    if (body.remove) { m.fixed = m.fixed.filter(y => y !== x); return done({ ok: true, changed: [], fixed: m.fixed }); }
+    if (body.add) { if (!catGroups.some(c => c.name === body.name)) m.cats.push({ name: body.name, group: '費用' }); x = { name: body.name, list: [{ from: '0000.00', amount: 0 }] }; m.fixed.push(x); }
     x.list = body.drop ? x.list.filter(y => y.from !== body.drop) : x.list.filter(y => y.from < body.from).concat([{ from: body.from, amount: body.amount }]);
     return done({ ok: true, changed: [], fixed: m.fixed });
   }
@@ -2805,7 +2899,7 @@ async function boot() {
   $('#btn-report').onclick = () => pickReportFiles();
   $('#btn-salary').onclick = () => salaryFlow();
   $('#btn-insurance').onclick = () => insuranceFlow();
-  $('#fixed-box').onclick = e => { const b = e.target.closest('[data-fixed]'); if (b) fixedFlow(b.dataset.fixed); };
+  $('#fixed-box').onclick = e => { const b = e.target.closest('[data-fixed]'); if (b) fixedFlow(b.dataset.fixed); else if (e.target.closest('[data-fixed-add]')) fixedAdd(); };
   $('#credit').onclick = e => { if (e.target.closest('[data-credit]')) creditFlow(); };
   $('#month-box').onclick = e => {
     const b = e.target.closest('[data-hm]'); if (!b) return;

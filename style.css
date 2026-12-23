@@ -639,3 +639,7 @@ body[data-page=review] .toast { bottom: calc(env(safe-area-inset-bottom) + 92px)
 }
 
 @media (max-width: 600px) { .swipe { display: none; } }
+
+/* 新增固定項目 */
+.fixed .fx-add { color: var(--ink); } .fixed .fx-add svg { width: 20px; height: 20px; color: inherit; }
+.fx-sug { display: flex; flex-wrap: wrap; gap: 8px; } .fx-sug [aria-pressed=true] { background: var(--brand); color: #fff; border-color: var(--brand); }
