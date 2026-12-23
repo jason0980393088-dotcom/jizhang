@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.10.0';
+const VER = '1.11.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -88,13 +88,15 @@ async function dbOp(mode, fn) {
 const dbAll = () => dbOp('readonly', s => s.getAll());
 const gone = new Set(); // 刪掉的不要被晚到的存檔救回來
 const dbPut = it => dbOp('readwrite', s => gone.has(it.id) ? null : s.put(it));
-const dbDel = id => { gone.add(id); return dbOp('readwrite', s => s.delete(id)).catch(e => toast('存檔失敗：' + e.message)); };
+const dbDel = id => { gone.add(id); syncDrop(id); return dbDrop(id); };
+const dbDrop = id => { gone.add(id); return dbOp('readwrite', s => s.delete(id)).catch(e => toast('存檔失敗：' + e.message)); }; // 只刪這台的
 
 /** @type {Map<string, any>} */
 const items = new Map();
 const urls = new Map();
-const photoUrl = it => { if (!urls.has(it.id)) urls.set(it.id, URL.createObjectURL(it.photo)); return urls.get(it.id); };
-const save = it => dbPut(it).catch(e => toast('存檔失敗：' + e.message));
+const NO_PHOTO = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><text x="200" y="155" text-anchor="middle" font-family="sans-serif" font-size="20" fill="#9FB0D8">照片下載中…</text></svg>');
+const photoUrl = it => { if (!it.photo) return NO_PHOTO; if (!urls.has(it.id)) urls.set(it.id, URL.createObjectURL(it.photo)); return urls.get(it.id); };
+const save = it => { it.dirty = 1; syncSoon(); return dbPut(it).catch(e => toast('存檔失敗：' + e.message)); };
 
 // ───────── 畫面切換 ─────────
 const PAGES = { home: '記帳', books: '看帳', review: '確認單據', write: '寫入試算表', settings: '設定' };
@@ -189,6 +191,7 @@ function renderHome() {
   $('#card-write').classList.toggle('has', c > 0);
   const left = photosLeft().length;
   $('#n-write-hint').textContent = doWrite.busy ? '寫入中，可以離開' : c ? (store.get('writeQueued', false) ? '排隊中：會自動寫入' : '按這裡寫入試算表') : left ? `都寫好了，還有 ${left} 張照片在傳` : '確認好的在這裡等寫入';
+  renderSync();
   renderCredit();
   const rm = reminders();
   $('#remind-box').innerHTML = rm.length ? `<h2 class="sub">提醒</h2><ul class="remind">${rm.map(([c2, t]) => `<li class="${c2}">${esc(t)}</li>`).join('')}</ul>` : '';
@@ -450,7 +453,7 @@ async function addFilesNow(files, hint, again) {
       if (hash) addingHashes.add(hash);
       const photo = await compress(f).finally(() => addingHashes.delete(hash));
       added++;
-      const it = { id: crypto.randomUUID(), created: lastCreated = Math.max(Date.now(), lastCreated + 1), status: 'reading', photo, data: null, notes: '', model: cfg().model, hash, name: f.name || '', hint: hint || '' };
+      const it = { id: crypto.randomUUID(), created: lastCreated = Math.max(Date.now(), lastCreated + 1), status: 'reading', photo, data: null, notes: '', model: cfg().model, hash, name: f.name || '', hint: hint || '', dev: DEV };
       items.set(it.id, it);
       await save(it);
       readQueue.push(it.id); pumpReads(); // 好一張就先讀一張，不用等全部
@@ -570,6 +573,7 @@ async function readSlip(it, model) {
   save(it); refresh(it);
   try {
     if (!cfg().key) throw new Error('還沒設定 Claude 金鑰（右上角齒輪）');
+    await needPhotos(it);
     if (it.pages && it.pages.length > 1) { // 接起來的單：每一頁各讀一次再合
       for (const p of it.pages) p.data = sameSlip(await claudeRead(it, p.photo), p.data);
       it.data = joinData(it.pages);
@@ -581,7 +585,7 @@ async function readSlip(it, model) {
       if (list.length > 1 && !it.shot) { // 一張照片有好幾張單 → 拆成好幾筆
         it.shot = 1;
         for (let k = 1; k < list.length; k++) {
-          const x = { ...it, id: crypto.randomUUID(), created: it.created + k / 1000, hash: it.hash ? `${it.hash}#${k + 1}` : '', data: list[k], notes: '', status: 'ready', shot: k + 1 };
+          const x = { ...it, id: crypto.randomUUID(), srev: 0, created: it.created + k / 1000, hash: it.hash ? `${it.hash}#${k + 1}` : '', data: list[k], notes: '', status: 'ready', shot: k + 1 };
           items.set(x.id, x); await save(x);
         }
       }
@@ -608,7 +612,7 @@ async function claudeRead(it, photo) {
 }
 
 // ───────── 太長分開拍的單：自動接起來 ─────────
-const pageOf = it => ({ photo: it.photo, hash: it.hash || '', data: it.data });
+const pageOf = it => ({ photo: it.photo, pk: it.pk, pf: it.pf, hash: it.hash || '', data: it.data });
 const pagesOf = it => it.pages && it.pages.length ? it.pages : [pageOf(it)];
 const pageNos = it => [...new Set(pagesOf(it).flatMap(p => p.data.seen || [p.data.page_no]).filter(Boolean))];
 const isStmt = it => it.data?.doc_type === '對帳單';
@@ -660,12 +664,13 @@ function keepTotalPage(it) {
   if (!p) return false; // 還沒看到總價，或有總價的那張看不到單號：先都留著
   const seen = pageNos(it);
   it.gone = [...(it.gone || []), ...it.pages.filter(x => x !== p).map(x => x.hash)].filter(Boolean); // 同一張照片再選一次，不用重讀
-  Object.assign(it, { photo: p.photo, hash: p.hash, pages: null });
+  Object.assign(it, { photo: p.photo, pk: p.pk, pf: p.pf, hash: p.hash, pages: null });
   Object.assign(it.data, { seen, page_no: p.data.page_no });
   return true;
 }
 
 async function joinInto(host, it) {
+  await needPhotos(host); await needPhotos(it);
   const pages = pagesOf(host).concat(pagesOf(it)).map((p, i) => [p, i]).sort((a, b) => (a[0].data.page_no || 99) - (b[0].data.page_no || 99) || a[1] - b[1]).map(x => x[0]);
   const before = num(host.data.total), nos = pageNos(host), again = !pageNos(it).length || pageNos(it).some(n => nos.includes(n));
   host.v = (host.v || 0) + 1; // 換了照片和內容，卡片要重畫
@@ -684,22 +689,24 @@ async function joinNow() {
   for (const it of reviewList()) {
     if (!items.has(it.id) || it.status !== 'ready' || it.noJoin || !it.data) continue;
     const list = reviewList(), at = list.indexOf(it);
-    let host = list.find(o => o !== it && !o.noJoin && ['ready', 'confirmed'].includes(o.status) && samePaper(o, it));
+    const mine = o => !o.dev || o.dev === DEV; // 兩張都是別台拍的，讓那一台接
+    let host = list.find(o => o !== it && !o.noJoin && ['ready', 'confirmed'].includes(o.status) && (mine(o) || mine(it)) && samePaper(o, it));
     // 看不到表頭的下半截：接到前一張（前一張要是還沒有總計的）
     const prev = list[at - 1];
-    if (!host && it.data.part === 'rest' && !noKey(it.data.doc_no) && prev && prev.status === 'ready' && !prev.noJoin && prev.data && !isStmt(prev) && num(prev.data.total) === null) host = prev;
+    if (!host && mine(it) && it.data.part === 'rest' && !noKey(it.data.doc_no) && prev && prev.status === 'ready' && !prev.noJoin && prev.data && !isStmt(prev) && num(prev.data.total) === null) host = prev;
     if (host) await (host.created <= it.created || host.status === 'confirmed' ? joinInto(host, it) : joinInto(it, host));
   }
 }
 
 /** 接錯了：拆回一頁一張 */
 async function splitPages(it) {
+  try { await needPhotos(it); } catch (e) { toast('照片還沒下載好：' + e.message, 4000); return; }
   const pages = it.pages;
   for (let k = 1; k < pages.length; k++) {
-    const x = { ...it, id: crypto.randomUUID(), created: it.created + k / 1000, photo: pages[k].photo, hash: pages[k].hash, data: pages[k].data, pages: null, notes: '', status: 'ready', noJoin: true };
+    const x = { ...it, id: crypto.randomUUID(), created: it.created + k / 1000, photo: pages[k].photo, pk: pages[k].pk, pf: pages[k].pf, srev: 0, hash: pages[k].hash, data: pages[k].data, pages: null, notes: '', status: 'ready', noJoin: true };
     items.set(x.id, x); await save(x);
   }
-  Object.assign(it, { photo: pages[0].photo, hash: pages[0].hash, data: pages[0].data, pages: null, status: 'ready', noJoin: true });
+  Object.assign(it, { photo: pages[0].photo, pk: pages[0].pk, pf: pages[0].pf, hash: pages[0].hash, data: pages[0].data, pages: null, status: 'ready', noJoin: true });
   if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
   await save(it); refresh(it); renderReview();
 }
@@ -1059,7 +1066,7 @@ function checks(it) {
 const reviewList = () => [...items.values()].filter(it => !['deleted', 'written', 'photo'].includes(it.status)).sort((a, b) => a.created - b.created);
 
 /** 這張卡片是照什麼判斷畫的。記過了沒、總單對到哪些，會因為別張單或試算表更新而變，變了就要重畫 */
-const slideSig = (it, rec) => [it.status, JSON.stringify(fixedList() || 0), JSON.stringify(yearIssue(it)), clashSig(it, rec), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
+const slideSig = (it, rec) => [it.status, it.rv || 0, JSON.stringify(fixedList() || 0), JSON.stringify(yearIssue(it)), clashSig(it, rec), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
 
 /** 剛蓋章的那張先留在原位，蓋好才收到後面 */
 const hold = new Set();
@@ -1414,7 +1421,7 @@ async function pickOne(it, mine, btn) {
   try { await changeRecorded(c.r, slip); }
   catch (e) { row.forEach(b => { b.disabled = false; }); btn.innerHTML = was; toast('沒改到，兩張都還在：' + e.message, 4500); return; }
   let photoOk = true;
-  try { if (it.photo) await callSheet({ action: 'attach', replace: true, targets: [{ month: slip.month, vendor: slip.vendor, no: slip.no, date: slip.date }], photo: { mime: 'image/jpeg', data: await blobToB64(it.photo) } }); }
+  try { await needPhotos(it); if (it.photo) await callSheet({ action: 'attach', replace: true, targets: [{ month: slip.month, vendor: slip.vendor, no: slip.no, date: slip.date }], photo: { mime: 'image/jpeg', data: await blobToB64(it.photo) } }); }
   catch { photoOk = false; }
   await dropItem(it);
   afterPick(`改成 ${money(slip.amount)} 了${photoOk ? '' : '，但照片沒換到'}`);
@@ -1639,7 +1646,7 @@ async function doWriteNow(list, auto) {
       log.insertAdjacentHTML('beforeend', `<li class="ok">${again ? '已經記過，跳過　' : '寫好了　'}${esc(`${s.date}　${s.vendor}　${money(s.amount)}`)}</li>`);
     }
     store.set('history', h.slice(0, 1500));
-    it.status = 'photo'; it.queued = false;
+    it.status = 'photo'; it.queued = false; it.w = DEV; // 照片由寫入的這一台傳
     it.targets = slips.map(({ month, date, vendor, no, hash }) => ({ month, date, vendor, no, hash }));
     if (isStmt(it)) {
       const d = it.data;
@@ -1687,6 +1694,7 @@ async function pumpPhotos() {
     for (const it of photosLeft()) {
       if (!navigator.onLine && cfg().url !== 'demo') break;
       try {
+        if (it.targets.length || it.stmt) await needPhotos(it);
         if (it.targets.length || it.stmt) await callSheet({ action: 'attach', targets: it.targets, stmt: it.stmt, photo: { mime: 'image/jpeg', data: await blobToB64(it.photo) } });
         items.delete(it.id); await dbDel(it.id);
         if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
@@ -1707,8 +1715,147 @@ function resume() {
   for (const it of items.values()) if (it.status === 'waiting') { it.status = 'reading'; readQueue.push(it.id); n++; refresh(it); }
   if (n) pumpReads();
   if (store.get('writeQueued', false) && !doWrite.busy) doWrite(true); else pumpPhotos();
-  flushCredit();
+  flushCredit(); syncSoon(100);
   if (cfg().url && Date.now() - (store.get('info', {}).at || 0) > 30000) ping(true).then(() => loadBooks()).then(() => { if (atHome()) renderHome(); }); // 別台可能寫過了
+}
+
+// ───────── 手機、iPad、電腦共用還沒寫進試算表的單據 ─────────
+// 讀好的單據（內容＋照片）放一份在雲端硬碟，每台都看得到、都能確認。寫進試算表或按「不要」之後，雲端那份就清掉。
+// 同一張兩台同時改：先存到的算數，另一台換成那份。
+const DEV = store.get('dev', '') || crypto.randomUUID().slice(0, 8);
+store.set('dev', DEV);
+const onServer = new Set(); // 雲端有的
+const LOCAL = new Set(['photo', 'pages', 'srev', 'dirty', 'queued', 'sent', 'tries', 'photoErr', 'noCredit', 'rv', '_stamp', 'v']); // 只跟這一台有關，不用傳
+const canSync = it => ['ready', 'confirmed', 'error'].includes(it.status) || (it.status === 'photo' && !!it.srev);
+let syncRev = 0, syncOff = false, // syncRev 每次打開從 0 開始：整份對一次，不會漏
+  syncing = false, syncMore = false, syncTimer, syncBad = '';
+const syncOn = () => !syncOff && !!cfg().url && cfg().url !== 'demo';
+function syncSoon(ms = 1200) { if (!syncOn()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); }
+function syncDrop(id) {
+  if (!onServer.has(id)) return;
+  store.set('syncDrop', [...new Set([...store.get('syncDrop', []), id])]); syncSoon(300);
+}
+
+const blobKeys = new WeakMap(), sentPhotos = new Map(); // 照片內容 → 代號；代號 → 雲端檔案
+async function blobKey(b) {
+  if (!blobKeys.has(b)) blobKeys.set(b, [...new Uint8Array(await crypto.subtle.digest('SHA-256', await b.arrayBuffer()))].slice(0, 12).map(x => pad2(x.toString(16))).join(''));
+  return blobKeys.get(b);
+}
+/** 這張單的照片都傳上去（傳過的不用再傳） */
+async function sendPhotos(it) {
+  for (const h of [it, ...(it.pages || [])]) {
+    if (!h.photo) continue;
+    const b = h.photo, k = await blobKey(b);
+    if (h.pk === k && h.pf) { sentPhotos.set(k, h.pf); continue; }
+    if (!sentPhotos.has(k)) sentPhotos.set(k, (await callSheet({ action: 'syncPhoto', key: k, put: await blobToB64(b) })).file);
+    if (h.photo === b) { h.pk = k; h.pf = sentPhotos.get(k); }
+  }
+}
+const packItem = it => { const o = {}; for (const k of Object.keys(it)) if (!LOCAL.has(k) && it[k] !== undefined) o[k] = it[k]; if (it.pages) o.pages = it.pages.map(({ photo, ...p }) => p); return o; };
+
+/** 雲端來的一張：換成那份，已經有的照片留著 */
+function adopt({ id, rev, item }, force) {
+  if (store.get('syncDrop', []).includes(id)) return;
+  onServer.add(id);
+  const me = items.get(id);
+  if (gone.has(id)) { if (!me) return; gone.delete(id); }
+  if (me && (me.srev || 0) >= rev && !force) return;
+  if (item.status === 'photo' && item.w !== DEV) { if (me) forget(me); return; } // 別台寫好了
+  const have = new Map(me ? [me, ...(me.pages || [])].filter(h => h.photo && h.pk).map(h => [h.pk, h.photo]) : []);
+  const it = me || {}, keep = me ? { queued: me.queued, sent: me.sent, rv: (me.rv || 0) + 1, v: me.v } : { rv: 1 };
+  if (me?.dirty && me.status !== 'reading') toast('有一張剛在另一台改過，換成那邊的內容', 4000);
+  if (me && me.pk !== item.pk) { if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); } keep.v = (me.v || 0) + 1; }
+  for (const k of Object.keys(it)) delete it[k];
+  Object.assign(it, item, keep, { id, srev: rev, dirty: 0, photo: have.get(item.pk) });
+  if (item.pages) it.pages = item.pages.map(p => ({ ...p, photo: have.get(p.pk) }));
+  items.set(id, it); dbPut(it).catch(() => {});
+}
+/** 別台處理掉的，這台也收掉 */
+function forget(it) {
+  if (it.status === 'photo' && it.w === DEV) return; // 是這台寫的，照片還要傳
+  items.delete(it.id); dbDrop(it.id); hold.delete(it.id);
+  if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
+}
+
+async function syncNow() {
+  if (syncing) { syncMore = true; return; }
+  if (!syncOn() || !navigator.onLine || document.visibilityState === 'hidden') return;
+  syncing = true; syncMore = false;
+  try {
+    let first = true;
+    for (;;) {
+      const batch = [...items.values()].filter(it => it.dirty && canSync(it)).slice(0, 6), drop = store.get('syncDrop', []);
+      if (!first && !batch.length && !drop.length) break;
+      first = false;
+      await Promise.all(batch.map(sendPhotos));
+      const put = batch.filter(it => items.has(it.id) && canSync(it)).map(it => { it.srev = it.srev || 0; return { id: it.id, base: it.srev, item: packItem(it), it, sent: JSON.stringify(packItem(it)) }; });
+      const j = await callSheet({ action: 'sync', since: syncRev, put: put.map(({ id, base, item }) => ({ id, base, item })), drop });
+      const lost = j.reset || j.rev < Math.max(0, ...[...items.values()].map(it => it.srev || 0));
+      if (lost) { onServer.clear(); for (const it of items.values()) { it.srev = 0; it.dirty = 1; } } // 雲端那份不見了：從這台再放一次
+      if (drop.length) store.set('syncDrop', store.get('syncDrop', []).filter(id => !drop.includes(id)));
+      for (const p of put) {
+        if (!j.put.includes(p.id)) continue;
+        onServer.add(p.id);
+        if (!items.has(p.id)) { syncDrop(p.id); continue; } // 傳的時候按了「不要」
+        p.it.srev = j.rev;
+        if (JSON.stringify(packItem(p.it)) === p.sent) p.it.dirty = 0; // 傳的時候又改了，下一輪再傳
+        dbPut(p.it).catch(() => {});
+      }
+      if (!syncRev && !lost) { const has = new Set([...j.put, ...j.items.map(x => x.id)]); for (const it of [...items.values()]) if (it.srev && !has.has(it.id)) { onServer.delete(it.id); forget(it); } } // 關著的時候別台處理掉了
+      drop.forEach(id => onServer.delete(id));
+      for (const id of j.gone) { onServer.delete(id); const it = items.get(id); if (it) forget(it); }
+      j.items.forEach(x => adopt(x, j.no.includes(x.id)));
+      syncRev = j.rev;
+      syncBad = '';
+      if (j.items.length || j.gone.length) { if (location.hash === '#review') renderReview(); else if (atHome()) renderHome(); else if (location.hash === '#write') renderWrite(); if (j.gone.length) syncPing(); }
+      if (j.items.length) { getPhotos(); joinAll(); }
+      if (atHome()) renderSync();
+    }
+  } catch (e) {
+    if (/不認得的動作/.test(e.message)) syncOff = true;
+    else { syncBad = e.message; console.warn('同步', e); }
+  } finally { syncing = false; if (atHome()) renderSync(); }
+  if (syncMore) syncSoon(300);
+}
+let pingTimer;
+function syncPing() { clearTimeout(pingTimer); pingTimer = setTimeout(() => ping(true), 2500); } // 別台寫進試算表了：「記過了沒」要更新
+
+// 照片：先拿正在看的和後面幾張，其他慢慢拿
+const getting = new Map(), noPhoto = new Map(); // noPhoto＝拿不到的次數，三次就先跳過
+function getPhoto(pf) {
+  if (!getting.has(pf)) getting.set(pf, callSheet({ action: 'syncPhoto', get: pf }).then(async j => {
+    const b = await (await fetch('data:image/jpeg;base64,' + j.data)).blob();
+    for (const it of items.values()) {
+      let hit = false;
+      for (const h of [it, ...(it.pages || [])]) if (h.pf === pf && !h.photo) { h.photo = b; if (h.pk) blobKeys.set(b, h.pk); hit = true; }
+      if (!hit) continue;
+      dbPut(it).catch(() => {});
+      const img = $('#slides').querySelector(`[data-id="${it.id}"] .photo`);
+      if (img && it.photo && img.src.startsWith('data:image/svg')) img.src = photoUrl(it);
+    }
+    if (atHome()) renderHome();
+  }).finally(() => getting.delete(pf)));
+  return getting.get(pf);
+}
+const lacking = it => [it, ...(it.pages || [])].filter(h => !h.photo && h.pf).map(h => h.pf);
+async function needPhotos(it) { await Promise.all([...new Set(lacking(it))].map(getPhoto)); }
+let photoWait = 0;
+function getPhotos() {
+  if (!syncOn() || !navigator.onLine || Date.now() < photoWait) return;
+  const at = [...$('#slides').children].map(el => el.dataset.id), i = Math.max(0, at.indexOf(curSlide()?.dataset.id));
+  const order = at.slice(i).concat(at.slice(0, i)).map(id => items.get(id)).filter(Boolean), rest = [...items.values()].filter(x => !at.includes(x.id)).sort((a, b) => a.created - b.created);
+  for (const pf of new Set(order.concat(rest).flatMap(lacking))) {
+    if (getting.size >= 3) return;
+    if (!getting.has(pf) && (noPhoto.get(pf) || 0) < 3) getPhoto(pf).then(getPhotos, e => { console.warn('照片', e); noPhoto.set(pf, (noPhoto.get(pf) || 0) + 1); photoWait = Date.now() + 15000; setTimeout(getPhotos, 15500); });
+  }
+}
+
+/** 首頁那一行：可不可以換另一台了 */
+function renderSync() {
+  const el = $('#sync-line'), all = [...items.values()];
+  const rd = all.filter(it => ['reading', 'waiting'].includes(it.status)).length + incoming, up = all.filter(it => it.dirty && canSync(it) && it.status !== 'photo').length, n = all.filter(it => ['ready', 'confirmed', 'error'].includes(it.status)).length;
+  const t = !syncOn() || !(rd || n) ? '' : syncBad ? '還沒同步到其他裝置，會自動再試' : rd || up ? `先不要關：${[rd ? `${rd} 張在讀` : '', up ? `${up} 張在同步` : ''].filter(Boolean).join('，')}` : '同步好了，手機、iPad、電腦都看得到';
+  el.className = 'sync-line' + (rd || up || syncBad ? ' busy' : ''); el.textContent = t;
 }
 
 // ───────── 看帳 ─────────
@@ -2784,6 +2931,7 @@ async function saveSettings() {
   if (j) out.push(`✅ 試算表連上了：${j.name}`); else { out.push('❌ ' + $('#conn-status').textContent.replace(/^⚠ /, '')); good = false; }
   msg.className = 'msg ' + (good ? 'ok' : 'bad');
   msg.innerHTML = out.map(esc).join('<br>');
+  syncOff = false; syncSoon(100);
 }
 
 // 示範帳本：數字都是假的，只用來看畫面
@@ -3063,12 +3211,13 @@ async function boot() {
   slides.addEventListener('input', onEdit);
   slides.addEventListener('change', onEdit);
   slides.addEventListener('click', onAct);
-  slides.addEventListener('scroll', () => { clearTimeout(slides._t); slides._t = setTimeout(updatePager, 80); });
+  slides.addEventListener('scroll', () => { clearTimeout(slides._t); slides._t = setTimeout(() => { updatePager(); getPhotos(); }, 80); });
   window.addEventListener('hashchange', route);
 
   try {
     for (const it of await dbAll()) {
       items.set(it.id, it);
+      if (it.srev) onServer.add(it.id); else it.dirty = 1; // 還沒放上雲端的，等一下傳
       if (it.status === 'ready' && it.data && keepTotalPage(it)) save(it); // v1.8.1 以前接成長條的
       if (it.data && Array.isArray(it.data.items)) { normalize(it.data); save(it); } // 舊版讀的單，拿掉細項
       if (it.data && OLD_CAT[it.data.category]) { it.data.category = OLD_CAT[it.data.category]; save(it); } // 合併前讀的單
@@ -3076,7 +3225,8 @@ async function boot() {
     }
   } catch (e) { toast('讀不到手機裡的暫存：' + e.message); }
   route();
-  pumpReads();
+  pumpReads(); getPhotos();
+  setInterval(syncNow, 20000);
   if (cfg().url) {
     ping(true).then(() => {
       resume();
@@ -3091,7 +3241,7 @@ async function boot() {
 function autoUpdate() {
   const sw = navigator.serviceWorker;
   let had = !!sw.controller, touched = false, ready = false, busyAdd = false;
-  const free = () => ['', '#home', '#books'].includes(location.hash) && !touched && !$('#dlg').open && !reading && !readQueue.length && !incoming && !doWrite.busy && !pumpPhotos.busy;
+  const free = () => ['', '#home', '#books'].includes(location.hash) && !touched && !$('#dlg').open && !reading && !readQueue.length && !incoming && !syncing && !doWrite.busy && !pumpPhotos.busy;
   const swap = () => { if (free()) location.reload(); else $('#new-ver').hidden = false; };
   addEventListener('pointerdown', () => { touched = true; }, true);
   $('#new-ver').onclick = async () => {

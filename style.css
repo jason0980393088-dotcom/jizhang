@@ -517,6 +517,10 @@ body[data-page=review] .toast { bottom: calc(env(safe-area-inset-bottom) + 92px)
 .adding i { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: currentColor; opacity: .75; transform: scaleX(0); transform-origin: 0 50%; transition: transform .2s ease-out; }
 .add-bad { margin-top: 14px; padding: 13px 15px; border: 1.5px solid var(--seal); border-radius: 12px; font-size: .9rem; }
 .add-bad p { margin: 5px 0 10px; overflow-wrap: anywhere; }
+/* 其他裝置看不看得到 */
+.sync-line { margin: 12px 0 0; font-size: .84rem; color: var(--kelp); }
+.sync-line.busy { color: var(--yolk); font-weight: 600; }
+.sync-line:empty { display: none; }
 /* 電腦：照片拖進來 */
 body.dropping::after { content: '放開就加進來'; position: fixed; inset: 12px; z-index: 80; display: grid; place-items: center; border: 3px dashed var(--ink); border-radius: 20px; background: color-mix(in srgb, var(--paper) 88%, transparent); color: var(--text); font-size: 1.4rem; font-weight: 700; pointer-events: none; }
 .empty { text-align: center; padding: 48px 16px; color: var(--muted); }
