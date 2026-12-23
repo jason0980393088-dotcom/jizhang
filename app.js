@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.11.1';
+const VER = '1.11.2';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -339,6 +339,7 @@ async function ping(quiet) {
     const asked = Date.now(), j = await callSheet({ action: 'ping' });
     store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, fixed: j.fixed || null, asked, at: Date.now() });
     if (j.cleared > store.get('cleared', 0)) { store.set('history', store.get('history', []).filter(h => (h.at || 0) > j.cleared)); store.set('cleared', j.cleared); booksStale(); }
+    if (j.cleared > store.get('purged', 0) && !doWrite.busy) await purge(j.cleared);
     connStatus(`已連線：${j.name}，${(j.vendors || []).length} 家廠商`, 'ok');
     if (!location.hash || location.hash === '#home') { $('#title').textContent = j.name; renderHome(); }
     if (location.hash === '#review') renderReview();
@@ -1787,6 +1788,7 @@ const packItem = it => { const o = {}; for (const k of Object.keys(it)) if (!LOC
 function adopt({ id, rev, item }, force) {
   if (store.get('syncDrop', []).includes(id)) return;
   onServer.add(id);
+  if ((item.created || 0) < store.get('purged', 0)) { syncDrop(id); return; } // 清空以前的，別台又傳上來了
   const me = items.get(id);
   if (gone.has(id)) { if (!me) return; gone.delete(id); }
   if (me && (me.srev || 0) >= rev && !force) return;
@@ -1799,6 +1801,20 @@ function adopt({ id, rev, item }, force) {
   Object.assign(it, item, keep, { id, srev: rev, dirty: 0, photo: have.get(item.pk) });
   if (item.pages) it.pages = item.pages.map(p => ({ ...p, photo: have.get(p.pk) }));
   items.set(id, it); dbPut(it).catch(() => {});
+}
+/** 整批重來：那個時間以前加進來的單據，這一台全部清掉（不管確認了沒、照片傳完了沒） */
+async function purge(t) {
+  const old = [...items.values()].filter(it => (it.created || 0) < t);
+  store.set('purged', t);
+  for (const it of old) {
+    it.status = 'deleted'; items.delete(it.id); hold.delete(it.id);
+    if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
+    await dbDel(it.id);
+  }
+  if (!old.length) return;
+  store.set('writeQueued', false);
+  if (location.hash === '#write') renderWrite();
+  toast('舊的單據都清掉了，可以重新拍', 4000);
 }
 /** 別台處理掉的，這台也收掉 */
 function forget(it) {
