@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.8.9';
+const VER = '1.8.10';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -1405,7 +1405,7 @@ function renderWrite() {
   $('#btn-do-write').disabled = !list.length || !!doWrite.busy;
   $('#btn-do-write').textContent = doWrite.busy ? '寫入中…可以離開，會繼續寫' : list.length ? `寫入試算表（${all.length} 筆）` : '寫入試算表';
   const left = photosLeft().length;
-  $('#photo-left').textContent = left ? `金額都寫好了。還有 ${left} 張照片在傳，現在離開也沒關係，下次打開會接著傳。${photosLeft().some(it => it.photoErr) ? `（有照片傳不上去：${photosLeft().find(it => it.photoErr).photoErr}）` : ''}` : '';
+  $('#photo-left').textContent = left ? `${list.length ? `上面這 ${all.length} 筆還沒寫進試算表。之前寫好的` : '金額都寫好了。'}還有 ${left} 張照片在傳，現在離開也沒關係，下次打開會接著傳。${photosLeft().some(it => it.photoErr) ? `（有照片傳不上去：${photosLeft().find(it => it.photoErr).photoErr}）` : ''}` : '';
 }
 
 /** 一張單（或一張總單）要寫進試算表的列 */
