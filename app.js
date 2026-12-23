@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.11.0';
+const VER = '1.11.1';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -686,6 +686,35 @@ async function joinInto(host, it) {
 let joinChain = Promise.resolve();
 const joinAll = () => (joinChain = joinChain.then(joinNow).catch(e => console.warn('接頁失敗', e)));
 async function joinNow() {
+  await keepOne();
+  await joinPages();
+  await keepOne(); // 分頁單接好以後，才看得出是同一張
+}
+/** 廠商、單號、金額都一樣的，自動只留一張。每台都留最早加入的那張，才不會兩台各清掉一張、變成都沒有 */
+const editing = it => { const s = document.activeElement?.closest?.('.slide'); return !!s && s.dataset.id === it.id && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName); };
+async function keepOne() {
+  if (doWrite.busy) return;
+  const first = [];
+  let n = 0;
+  for (const it of [...items.values()].sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : 1))) {
+    const d = it.data, k = d && noKey(d.doc_no);
+    if (!k || !d.vendor || num(d.total) === null || isStmt(it) || it.noJoin || !['ready', 'confirmed'].includes(it.status) || editing(it)) continue;
+    const keep = first.find(o => o.data.vendor === d.vendor && noKey(o.data.doc_no) === k && near(num(o.data.total), num(d.total)));
+    if (!keep) { first.push(it); continue; }
+    if (keep.status === 'ready' && (it.status === 'confirmed' || (d._ed && !keep.data._ed))) { // 要清掉的那張已經確認或改過：照它的
+      Object.assign(keep, { data: d, notes: it.notes, status: it.status, yearOk: it.yearOk, force: it.force, v: (keep.v || 0) + 1 });
+      if (it.queued) keep.queued = true;
+    }
+    keep.gone = [...new Set([...(keep.gone || []), ...(it.gone || []), it.hash, ...(it.pages || []).map(p => p.hash)])].filter(Boolean); // 同一張照片再選一次，不用重讀
+    if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
+    hold.delete(it.id); items.delete(it.id);
+    await save(keep); await dbDel(it.id); n++;
+  }
+  if (!n) return;
+  if (location.hash === '#review') renderReview(); else if (atHome()) renderHome(); else if (location.hash === '#write') renderWrite();
+  toast(`重複的 ${n} 張自動清掉了，一樣的只留一張`, 3500);
+}
+async function joinPages() {
   for (const it of reviewList()) {
     if (!items.has(it.id) || it.status !== 'ready' || it.noJoin || !it.data) continue;
     const list = reviewList(), at = list.indexOf(it);
@@ -1038,7 +1067,7 @@ function checks(it) {
   const twin = k && others.find(o => o.data.vendor === d.vendor && noKey(o.data.doc_no) === k);
   if (clashOf(it, rec)) { /* 卡片上直接選，不用另外提醒 */ }
   else if (old) w.push(['bad', `這張已經記過了（${old.month || old.date}）`]);
-  else if (twin) w.push(['bad', '這批裡面有另一張一樣的單（拍重複了？）']);
+  else if (twin) { if (it.noJoin || twin.noJoin) w.push(['bad', '這批裡面有另一張一樣的單（拍重複了？）']); } // 其他的 keepOne 會自動只留一張
   else {
     const n = rec.find(sameDay), m = others.find(o => sameDay({ vendor: o.data.vendor, date: normDate(o.data.date), amount: num(o.data.total) }) && !(k && noKey(o.data.doc_no)));
     if (n) w.push(['bad', `可能重複：${dd.slice(5).replace('-', '/')} 已經記過一張「${d.vendor}」${money(tt)}${n.no ? '（單號 ' + n.no + '）' : '（那張沒有單號）'}`]);
@@ -1569,6 +1598,7 @@ function stampIt(it) {
   setTimeout(() => {
     hold.delete(it.id);
     if (location.hash === '#review') renderReview(curSlide()?.dataset.id === it.id ? 'next' : undefined);
+    joinAll();
   }, 560);
   const rec = recordedAll(), left = reviewList().filter(x => !hold.has(x.id)).map(x => rankOf(x, rec));
   if (left.includes(0)) return;
@@ -3225,6 +3255,7 @@ async function boot() {
     }
   } catch (e) { toast('讀不到手機裡的暫存：' + e.message); }
   route();
+  joinAll();
   pumpReads(); getPhotos();
   setInterval(syncNow, 20000);
   if (cfg().url) {
