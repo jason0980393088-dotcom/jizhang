@@ -42,6 +42,8 @@
 </header>
 
 <main>
+  <div class="adding" id="adding" role="status" hidden><span></span><i></i></div>
+
   <!-- 記帳（首頁） -->
   <section id="page-home" class="page">
     <div class="conn-line"><p class="conn" id="conn-status">尚未連線</p><span class="ver-home" id="ver-home"></span></div>
@@ -69,6 +71,7 @@
         <label class="tell-home">先跟 Claude 說<small>可以不填，只用在下一次拍的</small>
           <textarea id="in-hint" rows="1" maxlength="500" placeholder="例如：這張有兩張單，都要記"></textarea>
         </label>
+        <div id="add-bad" role="alert"></div>
         <div class="tally">
           <button id="card-review">
             <span class="tally-n"><b id="n-review">0</b> 張</span>

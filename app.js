@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.9.0';
+const VER = '1.10.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -118,7 +118,7 @@ function route() {
   $('#btn-settings').hidden = page === 'settings';
   if (page === 'home') renderHome();
   if (page === 'books') { renderBooks(); loadBooks(); }
-  if (page === 'review') renderReview();
+  if (page === 'review') renderReview('first');
   if (page === 'write') { if (confirmed().length) $('#write-log').innerHTML = ''; renderWrite(); }
   if (page === 'settings') renderSettings();
   window.scrollTo(0, 0);
@@ -217,7 +217,7 @@ const per = k => { const p = store.get('per', {})[k]; return p && p.n >= 3 ? p.u
 const usdTxt = u => `US$${u.toFixed(2)}`, twd = u => `約 NT$${Math.round(u * USD_TWD).toLocaleString()}`;
 const shotsOf = it => it.pages && it.pages.length > 1 ? it.pages.length : 1;
 /** 已經加進來、還沒讀完的照片要花的錢 */
-const pendingUsd = () => [...items.values()].filter(it => it.status === 'reading' || it.status === 'waiting').reduce((a, it) => a + shotsOf(it) * per(it.model) * SPARE, 0);
+const pendingUsd = () => [...items.values()].filter(it => it.status === 'reading' || it.status === 'waiting').reduce((a, it) => a + shotsOf(it) * per(it.model) * SPARE, 0) + incoming * per(cfg().model) * SPARE;
 /** 還差多少美元（夠就是 0；沒填過餘額就沒得比，不擋） */
 const shortBy = usd => { const left = creditLeft(); return left === null ? 0 : Math.max(0, usd * SPARE + pendingUsd() - left); };
 
@@ -352,21 +352,53 @@ const isFood = c => { const g = (store.get('info', {}).catGroups || []).find(x =
 const vendors = () => store.get('info', {}).vendors || [];
 
 // ───────── 加照片 ─────────
+const PHOTO_MAX = 2000; // 總單、一張拍兩張單時字很小
 async function compress(file) {
   let src;
   try { src = await createImageBitmap(file); }
   catch {
     src = await new Promise((ok, bad) => {
-      const img = new Image();
-      img.onload = () => ok(img); img.onerror = () => bad(new Error('這個檔案打不開'));
-      img.src = URL.createObjectURL(file);
-    });
+      const img = new Image(), url = URL.createObjectURL(file), end = fn => () => { URL.revokeObjectURL(url); fn(); };
+      img.onload = end(() => ok(img)); img.onerror = end(() => bad(new Error('這個檔案打不開')));
+      img.src = url;
+    }).catch(async e => { if (await isHeic(file)) return null; throw e; });
+    if (!src) return heicToJpeg(file);
   }
-  const w = src.width, h = src.height, scale = Math.min(1, 2000 / Math.max(w, h)); // 總單、一張拍兩張單時字很小
+  const w = src.width, h = src.height, scale = Math.min(1, PHOTO_MAX / Math.max(w, h));
   const cv = document.createElement('canvas');
   cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
   cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
-  return new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.85));
+  src.close?.(); // 一次加很多張時，手機記憶體才夠
+  return new Promise((ok, bad) => cv.toBlob(b => b ? ok(b) : bad(new Error('這張照片轉不出來')), 'image/jpeg', 0.85));
+}
+
+// iPhone 的 HEIC：iPhone、iPad、Safari 自己打得開；電腦的 Chrome 不行，才載入轉檔元件（另外開一條執行緒，畫面不會卡）
+const isHeic = async f => /hei[cf]/i.test(f.type) || /^ftyp(hei|hev|mif|msf)/.test(new TextDecoder('latin1').decode(await f.slice(4, 12).arrayBuffer()));
+let heicWorker, heicN = 0;
+const heicJobs = new Map();
+async function heicToJpeg(file) {
+  if (!heicWorker) {
+    const stop = () => { heicWorker.terminate(); heicWorker = null; heicJobs.forEach(j => j.bad(new Error('HEIC 轉檔元件載不下來，請檢查網路再選一次'))); heicJobs.clear(); };
+    heicWorker = new Worker(`heic.js?v=${VER}`);
+    heicWorker.onerror = stop;
+    heicWorker.onmessage = ({ data }) => { const j = heicJobs.get(data.id); heicJobs.delete(data.id); if (j) data.blob ? j.ok(data.blob) : j.bad(new Error(data.error)); };
+  }
+  const buf = await file.arrayBuffer(), id = ++heicN;
+  return new Promise((ok, bad) => { heicJobs.set(id, { ok, bad }); heicWorker.postMessage({ id, buf, max: PHOTO_MAX }, [buf]); });
+}
+
+/** 上面那條「處理第幾張」。沒有 n 就收起來 */
+function adding(text, i, n) {
+  const el = $('#adding');
+  el.hidden = !n;
+  if (!n) return;
+  el.querySelector('span').textContent = `${text}　${i}／${n}`;
+  el.querySelector('i').style.transform = `scaleX(${i / n})`;
+}
+/** 打不開的照片：名字留在首頁，按「知道了」才消失 */
+let badPhotos = [];
+function renderBadPhotos() {
+  $('#add-bad').innerHTML = badPhotos.length ? `<div class="add-bad"><b>${badPhotos.length} 張照片打不開，沒有加進來</b><p>${badPhotos.map(esc).join('、')}</p><button class="small-btn" type="button">知道了</button></div>` : '';
 }
 
 const addingHashes = new Set(); // 正在加進來、還沒存好的照片
@@ -388,6 +420,7 @@ function addFiles(files, again) {
 }
 
 const shotOf = h => String(h || '').split('#')[0]; // 一張照片有兩張單時，第二張的指紋是「…#2」
+let lastCreated = 0, incoming = 0; // incoming＝選好了、還沒處理完的張數，算餘額時要先留給它們
 const isPhoto = f => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp)$/i.test(f.name);
 
 /** 回 false＝餘額不夠，一張都沒加 */
@@ -399,27 +432,37 @@ async function addFilesNow(files, hint, again) {
   (store.get('info', {}).recorded || []).forEach(r => r.hash && seen.add(shotOf(r.hash)));
   freshHistory().forEach(r => r.hash && seen.add(shotOf(r.hash)));
   let dup = 0, added = 0;
-  const fresh = [];
-  for (const f of list) {
+  const fresh = [], bad = [];
+  adding('看一下照片', 0, list.length); // 選完馬上有反應
+  await waitMs(30);
+  for (const [i, f] of list.entries()) {
     const hash = await fileHash(f);
+    adding('看一下照片', i + 1, list.length);
     if (hash && seen.has(hash)) { dup++; continue; }
     if (hash) seen.add(hash);
     fresh.push([f, hash]);
   }
-  if (fresh.length && !await afford(fresh.length * per(cfg().model), `這 ${fresh.length} 張照片`, again)) return false;
-  for (const [f, hash] of fresh) {
+  if (fresh.length && !await afford(fresh.length * per(cfg().model), `這 ${fresh.length} 張照片`, again)) { adding(); return false; }
+  incoming += fresh.length;
+  for (const [i, [f, hash]] of fresh.entries()) {
+    adding('處理照片', i + 1, fresh.length);
     try {
       if (hash) addingHashes.add(hash);
       const photo = await compress(f).finally(() => addingHashes.delete(hash));
       added++;
-      const it = { id: crypto.randomUUID(), created: Date.now(), status: 'reading', photo, data: null, notes: '', model: cfg().model, hash, name: f.name || '', hint: hint || '' };
+      const it = { id: crypto.randomUUID(), created: lastCreated = Math.max(Date.now(), lastCreated + 1), status: 'reading', photo, data: null, notes: '', model: cfg().model, hash, name: f.name || '', hint: hint || '' };
       items.set(it.id, it);
       await save(it);
-      readQueue.push(it.id);
-    } catch (e) { toast('有一張照片打不開：' + e.message); }
+      readQueue.push(it.id); pumpReads(); // 好一張就先讀一張，不用等全部
+      if (atHome()) renderHome(); else if (location.hash === '#review') renderReview();
+    } catch (e) { bad.push(f.name || '沒有檔名的照片'); console.warn(f.name, e); }
+    finally { incoming--; }
   }
+  adding();
+  if (bad.length) { badPhotos = badPhotos.concat(bad); renderBadPhotos(); }
   if (added && hint && $('#in-hint').value.trim() === hint) { $('#in-hint').value = ''; $('#in-hint').style.height = ''; store.set('hintDraft', ''); }
-  toast(added ? `加入 ${added} 張，${hint ? '附上你打的提醒，' : ''}開始讀取…${dup ? `（${dup} 張之前加過了，跳過）` : ''}` : `這 ${dup} 張照片之前都加過了，沒有再加`, 3500);
+  const badT = bad.length ? `，${bad.length} 張打不開` : '';
+  toast(added ? `加入 ${added} 張${hint ? '，附上你打的提醒' : ''}${dup ? `，${dup} 張之前加過了，跳過` : ''}${badT}` : dup ? `${dup} 張照片之前加過了，沒有再加${badT}` : `${bad.length} 張照片都打不開`, bad.length ? 6000 : 3500);
   pumpReads();
   renderHome();
   if (location.hash === '#review') renderReview();
@@ -443,9 +486,9 @@ function slipSchema() {
   const str = { type: 'string' }, n = nullable('number'), t = nullable('string');
   const slip = {
     type: 'object', additionalProperties: false,
-    required: ['doc_type', 'vendor', 'vendor_full_name', 'date', 'doc_no', 'page_no', 'page_total', 'part', 'amounts', 'tax', 'total', 'handwritten', 'category', 'uncertain', 'period_from', 'period_to', 'statement_lines'],
+    required: ['doc_type', 'vendor', 'vendor_full_name', 'date', 'fee_month', 'doc_no', 'page_no', 'page_total', 'part', 'amounts', 'tax', 'total', 'handwritten', 'category', 'uncertain', 'period_from', 'period_to', 'statement_lines'],
     properties: {
-      doc_type: { type: 'string', enum: DOC_TYPES }, vendor: str, vendor_full_name: str, date: t, doc_no: t,
+      doc_type: { type: 'string', enum: DOC_TYPES }, vendor: str, vendor_full_name: str, date: t, fee_month: t, doc_no: t,
       page_no: n, page_total: n, part: { type: 'string', enum: ['full', 'top', 'rest'] },
       amounts: { type: 'array', items: { type: 'number' } }, tax: n, total: n, handwritten: str,
       category: { type: 'string', enum: cats() }, uncertain: { type: 'array', items: str }, period_from: t, period_to: t,
@@ -475,6 +518,7 @@ function systemPrompt() {
 
 規則：
 - 日期：民國年要換成西元（民國 115 年＝2026 年）。格式 YYYY-MM-DD。用「交易日期」「單據日期」或開單日期，不要用付款日。
+- fee_month：單據上清楚印著這筆費用是「哪一個月」的，才填那個月，格式 YYYY-MM。例如科目寫「11月清潔費」、列帳年月 1151101-1151130，就填 2026-11，就算開單日是 10 月 31 日。只看費用的名稱或計費期間，不要用開單日、繳款期限、收款章的日期去推。計費期間跨到兩個月（例如水費、電費）、一般進貨單、發票、對帳單，或沒有寫，都填 null。
 - doc_no：單據號碼／發票號碼，照單據上原樣抄寫，每一碼都要看清楚。
 - 金額一律是數字，不要逗號或貨幣符號。
 - amounts：這一頁每一個品項的「金額」欄，照順序只列數字，不要品名。看不清楚的那一列跳過，並寫在 uncertain。
@@ -574,7 +618,7 @@ const lineKey = x => `${normDate(x.date)}|${noKey(x.doc_no)}|${num(x.amount)}`;
 function joinData(pages, keep) {
   const ds = pages.map(p => p.data), first = k => ds.map(d => d[k]).find(v => v !== null && v !== undefined && v !== ''), last = k => ds.map(d => d[k]).filter(v => v !== null && v !== undefined && v !== '').pop() ?? null;
   const seen = new Set(), lines = ds.flatMap(d => d.statement_lines).filter(x => { const k = lineKey(x); if (seen.has(k)) return false; seen.add(k); return true; });
-  const d = { ...ds[0], doc_type: first('doc_type'), vendor: first('vendor') || '', vendor_full_name: first('vendor_full_name') || '', date: first('date') || null, doc_no: first('doc_no') || null,
+  const d = { ...ds[0], doc_type: first('doc_type'), vendor: first('vendor') || '', vendor_full_name: first('vendor_full_name') || '', date: first('date') || null, fee_month: first('fee_month') || null, doc_no: first('doc_no') || null,
     category: (ds.find(x => x.vendor) || ds[0]).category, total: last('total'), tax: last('tax'), period_from: first('period_from') || null, period_to: last('period_to'),
     page_total: Math.max(0, ...ds.map(x => x.page_total || 0)) || null, part: ds.some(x => x.part === 'top') && !ds.some(x => x.part === 'rest') && last('total') === null ? 'top' : 'full',
     cut: ds.some(x => x.cut || x.part !== 'full'), amounts: ds.flatMap(x => x.amounts), handwritten: [...new Set(ds.map(x => x.handwritten).filter(Boolean))].join('；'), uncertain: [...new Set(ds.flatMap(x => x.uncertain))], statement_lines: lines };
@@ -718,6 +762,9 @@ function normalize(d) {
     return `${y}-${pad2(m[2])}-${pad2(m[3])}`;
   };
   if (d.date) d.date = fixDate(d.date);
+  const fee = String(d.fee_month || '').match(/^(\d{2,4})\D+(\d{1,2})$/), fy = fee ? Number(fee[1]) + (Number(fee[1]) < 1911 ? 1911 : 0) : 0;
+  d.fee_month = fee && isMon(`${fy}.${pad2(fee[2])}`) && d.doc_type !== '對帳單' ? `${fy}.${pad2(fee[2])}` : null;
+  if (d.fee_month && !d._ed?.fee_month && d.date && Math.abs(mIdx(d.fee_month) - mIdx(monOf(normDate(d.date)))) > 3) d.fee_month = null; // 差太多，多半是讀錯
   d.period_from = d.period_from ? fixDate(d.period_from) : null;
   d.period_to = d.period_to ? fixDate(d.period_to) : null;
   d.statement_lines.forEach(x => { if (x.date) x.date = fixDate(x.date); });
@@ -741,16 +788,20 @@ const fixedList = () => store.get('info', {})?.fixed || null;
 const fixedOf = name => (fixedList() || []).find(x => x.name === name) || null;
 const fixedAt = (x, month) => x.list.reduce((a, y) => y.from <= month ? y.amount : a, 0);
 const monOf = date => /^\d{4}-\d{2}/.test(date || '') ? date.slice(0, 7).replace('-', '.') : '';
+/** 這張單記到哪個月：單子上寫明是哪個月的費用就照那個月，沒寫照單據日期 */
+const slipMonth = d => d.fee_month || monOf(normDate(d.date));
+/** 費用的月份跟單據日期不同月 */
+const feeOff = d => !!d.fee_month && !!d.date && d.fee_month !== monOf(normDate(d.date));
 const monShort = m => (m.slice(0, 4) === String(new Date().getFullYear()) ? '' : `${m.slice(0, 4)} 年 `) + `${Number(m.slice(5))} 月`;
 /** 這張單就是某個月的固定費用（分類、金額都一樣）→ 回那個月。月底開下個月的單也算 */
 function fixedHit(d) {
-  const x = fixedOf(d.category), t = num(d.total), m = monOf(normDate(d.date));
+  const x = fixedOf(d.category), t = num(d.total), m = slipMonth(d);
   if (!x || !(t > 0) || !m) return '';
-  return [m, mName(mIdx(m) + 1)].find(y => y >= FIRST_NEW && near(fixedAt(x, y), t)) || '';
+  return (d.fee_month ? [m] : [m, mName(mIdx(m) + 1)]).find(y => y >= FIRST_NEW && near(fixedAt(x, y), t)) || '';
 }
 /** 分類是固定費用、但金額不一樣 → 回那個月固定的金額 */
 function fixedClash(d) {
-  const x = fixedOf(d.category), m = monOf(normDate(d.date));
+  const x = fixedOf(d.category), m = slipMonth(d);
   return x && m >= FIRST_NEW && num(d.total) !== null && !fixedHit(d) ? fixedAt(x, m) : 0;
 }
 
@@ -902,6 +953,7 @@ function yearIssue(it) {
   if (!d || it.status !== 'ready') return null;
   const all = datesOf(d), off = all.filter(x => { const b = bestYear(x); return b && b !== x; });
   if (off.length && it.yearOk !== off.join()) return { kind: 'year', from: off[0], to: bestYear(off[0]), sig: off.join(), keep: off.every(x => x >= firstDay() && x <= lastDay()) };
+  if (!isStmt(it) && d.fee_month) return d.fee_month < FIRST_NEW ? { kind: 'lock', from: all[0] || '', fee: d.fee_month } : null; // 9/30 開的 10 月帳單可以記
   if (all.length && all.every(x => x < firstDay())) return { kind: 'lock', from: all[0] };
   return null;
 }
@@ -911,11 +963,12 @@ function shiftYear(d, from, to) {
   if (d.date) d.date = f(d.date);
   if (d.period_from) d.period_from = f(d.period_from);
   if (d.period_to) d.period_to = f(d.period_to);
+  if (d.fee_month) d.fee_month = mName(mIdx(d.fee_month) + (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12);
   d.statement_lines.forEach(x => { if (x.date) x.date = f(x.date); });
 }
 const slashDay = x => x.replace(/-/g, '/');
 const yearHtml = y => `<span class="status ready">${y.kind === 'lock' ? '9 月以前，已鎖定' : '年份對嗎？'}</span><div class="clash">${y.kind === 'lock'
-  ? `<p>日期是 ${slashDay(y.from)}。2026 年 9 月以前已經鎖定，這張不能記。</p><p class="muted">日期讀錯的話，重讀一次或在下面改。</p>`
+  ? `<p>${y.fee ? `這是 ${monTxt(y.fee)}的費用` : `日期是 ${slashDay(y.from)}`}。2026 年 9 月以前已經鎖定，這張不能記。</p><p class="muted">${y.fee ? '月份' : '日期'}讀錯的話，重讀一次或在下面改。</p>`
   : `<p>日期讀到 ${slashDay(y.from)}，是 ${slashDay(y.to)} 嗎？</p><p class="muted">還沒寫進試算表。兩個都不對的話，重讀一次或在下面改日期。</p>`}</div>`;
 const yearActions = y => y.kind === 'lock' ? '<div class="actions"><button class="big-btn del-btn full" data-act="delete">不要</button></div>'
   : `<div class="actions pick"><button class="big-btn" data-act="year-fix">改成<b class="amt">${y.to.slice(0, 4)} 年</b></button>${y.keep ? `<button class="big-btn" data-act="year-keep">沒錯，就是<b class="amt">${y.from.slice(0, 4)} 年</b></button>` : '<button class="big-btn del-btn" data-act="delete">不要</button>'}</div>`;
@@ -989,12 +1042,13 @@ function checks(it) {
     const s = d.amounts.reduce((a, b) => a + b, 0), diff = Math.round(tt - s);
     if (Math.abs(diff) >= 1 && !(num(d.tax) && Math.abs(diff - num(d.tax)) < 1)) w.push(['warn', `單子上的金額一筆一筆加起來是 ${money(s)}，總計讀到 ${money(tt)}，差 ${money(diff)}，請看一下照片`]);
   }
+  if (feeOff(d)) w.push(['warn', `這是 ${monShort(d.fee_month)}的費用，記到 ${monShort(d.fee_month)}（單據日期 ${slashDay(normDate(d.date)).slice(5)}）`]);
   if (d.handwritten) w.push(['warn', '手寫：' + d.handwritten]);
   // 分頁的事由上面的判斷講，接好了就不用再提
   d.uncertain.filter(u => !(want > 1 && /頁/.test(u))).forEach(u => w.push(['warn', '不確定：' + u]));
   if (d.vendor && !vendors().some(v => v.name === d.vendor)) w.push(['warn', `新廠商「${d.vendor}」，確認後會加進設定，分類請選對`]);
   if (d.category && !cats().includes(d.category)) w.push(['warn', `新分類「${d.category}」，寫入時試算表每個月都會加一行（放在${d.catGroup === '食材' ? '食材成本' : '營運費用'}）`]);
-  const fx = fixedClash(d), man = !fx && d.date && d.category && !fixedOf(d.category) ? manualOf(d.date.slice(0, 7).replace('-', '.'), d.category) : null;
+  const fx = fixedClash(d), man = !fx && d.date && d.category && !fixedOf(d.category) ? manualOf(slipMonth(d), d.category) : null;
   if (fx) w.push(['bad', `「${d.category}」每個月固定算 ${money(fx)}，跟這張不一樣。這張確認後會再加上去。如果這項以後要照單子記，先按下面的「不固定了，照單子記」`]);
   if (it.force && fixedHit(d)) w.push(['bad', `${monShort(fixedHit(d))}的固定費用「${d.category}」已經算了 ${money(d.total)}，這張確認後會再加一次`]);
   if (man) w.push(['warn', `這個月「${d.category}」已經手打了 ${money(man)}，這張會再加上去。同一筆錢不要算兩次`]);
@@ -1007,9 +1061,24 @@ const reviewList = () => [...items.values()].filter(it => !['deleted', 'written'
 /** 這張卡片是照什麼判斷畫的。記過了沒、總單對到哪些，會因為別張單或試算表更新而變，變了就要重畫 */
 const slideSig = (it, rec) => [it.status, JSON.stringify(fixedList() || 0), JSON.stringify(yearIssue(it)), clashSig(it, rec), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
 
-function renderReview() {
-  const list = reviewList(), rec = recordedAll();
-  const box = $('#slides');
+/** 剛蓋章的那張先留在原位，蓋好才收到後面 */
+const hold = new Set();
+/** 0＝還沒確認，排最前面；1＝還在讀；2＝已確認；3＝記過了，不用管 */
+const rankOf = (it, rec) => hold.has(it.id) ? 0 : it.status === 'confirmed' ? 2 : ['reading', 'waiting'].includes(it.status) ? 1 : it.status === 'ready' && dupOf(it, rec) ? 3 : 0;
+/** 現在看到的是哪一張 */
+function curSlide() {
+  const box = $('#slides'), b = box.getBoundingClientRect(), mid = b.left + b.width / 2;
+  let best = null, d = Infinity;
+  for (const el of box.children) { const q = el.getBoundingClientRect(), x = Math.abs(q.left + q.width / 2 - mid); if (x < d) { d = x; best = el; } }
+  return best;
+}
+const slideX = el => { const b = $('#slides').getBoundingClientRect(), q = el.getBoundingClientRect(); return q.left + q.width / 2 - b.left - b.width / 2; };
+
+/** go：'first'＝剛打開這頁；'next'＝這張弄好了。兩種都直接停在還沒確認的那張；沒給就停在原本看的那張 */
+function renderReview(go) {
+  const rec = recordedAll(), rank = new Map(reviewList().map(it => [it, rankOf(it, rec)]));
+  const list = [...rank.keys()].sort((a, b) => rank.get(a) - rank.get(b) || a.created - b.created);
+  const box = $('#slides'), cur = curSlide(), curId = cur?.dataset.id, pos = Math.max(0, [...box.children].indexOf(cur)), off = cur ? slideX(cur) : 0;
   const want = list.map(it => it.id);
   // 移除不在清單上的
   [...box.children].forEach(el => { if (!want.includes(el.dataset.id)) el.remove(); });
@@ -1018,10 +1087,21 @@ function renderReview() {
     let el = box.querySelector(`[data-id="${it.id}"]`);
     if (!el) el = slideEl(it);
     else if (el.dataset.sig !== slideSig(it, rec) && !(el.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'))) el = swapSlide(el, it);
-    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    if (box.children[i] === el) return;
+    if (box.children[i + 1] === el) box.append(box.children[i]); // 前一張收到後面，其他的不用動（正在打字的才不會斷）
+    else box.insertBefore(el, box.children[i] || null);
   });
   $('#review-empty').hidden = list.length > 0;
-  updatePager();
+  if (list.length) {
+    const at = list.findIndex(it => it.id === curId), todo = list.filter(it => rank.get(it) === 0).length; // 還沒確認的都在最前面：0 ～ todo-1
+    const stay = at >= 0 && !go && !(rank.get(list[at]) === 1 && todo); // 看著「讀取中」的，有別張讀好了就換過去
+    const start = go === 'first' ? 0 : pos;
+    const to = stay ? at : todo ? (start < todo ? start : 0) : list.some(it => rank.get(it) === 1) ? 0 : Math.max(at, 0);
+    const el = box.children[to], dx = slideX(el) - (stay ? off : 0);
+    if (Math.abs(dx) > 1) box.scrollLeft += dx;
+    if (cur && list[to].id !== curId && go !== 'first') slideIn(el, 24);
+  }
+  updatePager(rec);
 }
 
 /** 換掉卡片內容，但停在原本捲到的地方 */
@@ -1094,12 +1174,11 @@ function zoomable(shot, key) {
   draw();
 }
 
-function updatePager() {
-  const box = $('#slides');
-  const n = box.children.length;
-  const i = n ? Math.round(box.scrollLeft / Math.max(1, box.clientWidth)) : -1;
-  const left = pending().length, dup = dups().length;
-  $('#pager-text').textContent = n ? `第 ${i + 1} / ${n} 張　還有 ${left} 張要確認${dup ? `，${dup} 張記過了` : ''}` : '0 / 0';
+function updatePager(rec = recordedAll()) {
+  const list = reviewList().map(it => rankOf(it, rec)), n = k => list.filter(x => x === k).length;
+  const it = items.get(curSlide()?.dataset.id), todo = n(0) - hold.size;
+  const here = !it ? '' : hold.has(it.id) ? '' : ['', '', '這張確認好了　', '這張記過了　'][rankOf(it, rec)];
+  $('#pager-text').textContent = !list.length ? '' : here + ([todo > 0 ? `還有 ${todo} 張要確認` : '', n(1) ? `${n(1)} 張在讀` : ''].filter(Boolean).join('，') || '都確認完了');
 }
 
 function refresh(it) {
@@ -1121,6 +1200,13 @@ function tellBox(it) {
     <div class="tell-btns"><button class="small-btn" data-act="reread">重讀（約 NT$${opus ? 1.5 : 0.5}）</button>${opus ? '' : '<button class="small-btn" data-act="reread-opus">用 Opus 重讀，比較準（約 NT$1.5）</button>'}</div>
     <div class="tell-btns"><button class="small-btn" data-act="as-${isStmt(it) ? 'slip' : 'stmt'}">${isStmt(it) ? '這不是總單，重讀' : '這是總單，重讀'}</button>${pagesOf(it).length > 1 ? '<button class="small-btn" data-act="split">接錯了，拆開</button>' : ''}</div>
     <p class="tell-note">重讀會換掉你在這張改過的內容。</p></div></details>`;
+}
+
+/** 「記到哪個月」可以選的：10 月起到下個月，加上現在的這一個 */
+function feeOpts(d) {
+  const now = slipMonth(d), ms = new Set([now].filter(isMon)), end = mIdx(ymOf(new Date())) + 1;
+  for (let i = mIdx(FIRST_NEW); i <= end; i++) ms.add(mName(i));
+  return (now ? '' : '<option value="" selected>先填日期</option>') + [...ms].sort().map(m => `<option value="${m}" ${m === now ? 'selected' : ''}>${monTxt(m)}</option>`).join('');
 }
 
 function slideEl(it) {
@@ -1167,8 +1253,9 @@ function slideEl(it) {
     body += `<ul class="warns">${checks(it).map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>
       <div class="f grid2">
         <label class="full">廠商<input data-field="vendor" list="vl-${it.id}" value="${esc(d.vendor)}" ${dis}><datalist id="vl-${it.id}">${vOpts}</datalist></label>
-        <label>日期<input type="date" data-field="date" value="${esc(d.date || '')}" ${dis}></label>
-        <label>分類<select data-field="category" ${dis}>${catOpts}</select></label>
+        <label>單據日期<input type="date" data-field="date" value="${esc(d.date || '')}" ${dis}></label>
+        <label>記到哪個月<select data-field="fee_month" ${dis}>${feeOpts(d)}</select></label>
+        <label class="full">分類<select data-field="category" ${dis}>${catOpts}</select></label>
         ${newBox}
         <label>單號<input data-field="doc_no" value="${esc(d.doc_no || '')}" ${dis}></label>
         <label>總計<input class="total" data-field="total" inputmode="decimal" value="${esc(d.total ?? '')}" ${dis}></label>
@@ -1257,12 +1344,11 @@ function saveStatement(it) {
   if (left) { toast(`還有 ${left} 筆金額不一樣，先選要用哪一個`, 3500); $('#slides').querySelector(`[data-id="${it.id}"] .line-pick`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   const gap = num(d.total) === null ? 0 : Math.round(num(d.total) - plan.reduce((t, p) => t + (p.a || 0), 0));
   if (gap && !confirm(`每一筆加起來跟總額差 ${money(gap)}，可能有一行讀錯。\n\n還是要確認嗎？`)) return;
-  it.status = 'confirmed'; save(it);
-  it._stamp = true; refresh(it); delete it._stamp;
-  nextPending(it);
+  stampIt(it);
 }
 
-const defaultNotes = d => d && d.handwritten ? '⚠ 手寫：' + d.handwritten : '';
+const feeNote = d => feeOff(d) ? `${Number(d.fee_month.slice(5))} 月的費用` : '';
+const defaultNotes = d => d ? [feeNote(d), d.handwritten ? '⚠ 手寫：' + d.handwritten : ''].filter(Boolean).join('；') : '';
 // ───────── 單號一樣、金額不一樣：在同一張卡片上選 ─────────
 function clashHtml(it, c) {
   const d = it.data, dt = x => esc((x || '').slice(5).replace('-', '/') || '沒有日期');
@@ -1316,21 +1402,21 @@ async function pickOne(it, mine, btn) {
     if (lose.status === 'confirmed' && doWrite.busy) { toast('正在寫入，等一下再選'); return; }
     await dropItem(lose);
     afterPick(`留 ${money(keep.data.total)} 那張，另一張清掉了`);
-    if (keep.status === 'ready') { if (mine) confirmItem(keep); else $('#slides').querySelector(`[data-id="${keep.id}"]`)?.scrollIntoView({ inline: 'center', block: 'nearest' }); }
+    if (keep.status === 'ready') { if (mine) confirmItem(keep); }
     return;
   }
-  if (!mine) { nextPending(it); await dropItem(it); afterPick(`照之前記的 ${money(c.amount)}，這張不記`); return; }
+  if (!mine) { await dropItem(it); afterPick(`照之前記的 ${money(c.amount)}，這張不記`); return; }
   if (missing(it)) return;
   const row = btn.parentElement.querySelectorAll('button'), was = btn.innerHTML;
   row.forEach(b => { b.disabled = true; }); btn.textContent = '改成這張…';
-  const slip = { month: monOf(d.date), date: d.date.replace(/-/g, '/'), vendor: d.vendor, no: String(d.doc_no || '').trim(), category: d.category,
+  const slip = { month: slipMonth(d), date: d.date.replace(/-/g, '/'), vendor: d.vendor, no: String(d.doc_no || '').trim(), category: d.category,
     categoryGroup: cats().includes(d.category) ? undefined : (d.catGroup === '食材' ? '食材' : '費用'), amount: num(d.total), notes: it.notes || defaultNotes(d) };
   try { await changeRecorded(c.r, slip); }
   catch (e) { row.forEach(b => { b.disabled = false; }); btn.innerHTML = was; toast('沒改到，兩張都還在：' + e.message, 4500); return; }
   let photoOk = true;
   try { if (it.photo) await callSheet({ action: 'attach', replace: true, targets: [{ month: slip.month, vendor: slip.vendor, no: slip.no, date: slip.date }], photo: { mime: 'image/jpeg', data: await blobToB64(it.photo) } }); }
   catch { photoOk = false; }
-  nextPending(it); await dropItem(it);
+  await dropItem(it);
   afterPick(`改成 ${money(slip.amount)} 了${photoOk ? '' : '，但照片沒換到'}`);
   reloadBooks(); ping(true);
 }
@@ -1374,6 +1460,12 @@ function onEdit(e) {
   }
   if (t.dataset.field) {
     const f = t.dataset.field;
+    if (f === 'fee_month') {
+      if (e.type !== 'change' || !isMon(t.value)) return;
+      if (it.notes === defaultNotes(d)) it.notes = ''; // 自動帶的備註跟著換
+      d.fee_month = t.value === monOf(normDate(d.date)) ? null : t.value; (d._ed = d._ed || {}).fee_month = 1;
+      save(it); refresh(it); return;
+    }
     if (f === 'notes') it.notes = t.value;
     else if (f === 'total') d.total = num(t.value);
     else if (f === 'catnew') d.category = t.value.trim();
@@ -1392,6 +1484,7 @@ function onEdit(e) {
   } else return;
   const box = t.closest('.slide');
   if (e.type === 'change' && !(t.dataset.field === 'date' && !/^2/.test(d.date || '')) && (!!box.querySelector('.clash') !== !!(yearIssue(it) || clashOf(it)) || box.querySelector('.clash') && ['total', 'date'].includes(t.dataset.field))) { save(it); refresh(it); return; } // 改了單號或金額：要選的東西也跟著變
+  if (t.dataset.field === 'date' && /^2\d{3}-/.test(d.date || '')) { box.querySelector('[data-field=fee_month]').innerHTML = feeOpts(d); }
   updateChecks(it, box);
   clearTimeout(saveTimer); saveTimer = setTimeout(() => save(it), 400);
 }
@@ -1411,7 +1504,7 @@ async function onAct(e) {
     again(() => { it.hint = hint; it.pages = null; readSlip(it); }); return;
   }
   if (act === 'split') { splitPages(it); return; }
-  if (act === 'unfix') { fixedFlow(it.data.category, { stop: true, month: monOf(it.data.date) }); return; }
+  if (act === 'unfix') { fixedFlow(it.data.category, { stop: true, month: slipMonth(it.data) }); return; }
   if (act === 'force') { it.force = true; save(it); refresh(it); return; }
   if (act === 'drop-dup' || act === 'drop-dups') {
     for (const x of act === 'drop-dup' ? [it] : dups()) { items.delete(x.id); await dbDel(x.id); }
@@ -1457,19 +1550,23 @@ function confirmItem(it) {
   if (clashOf(it)) { refresh(it); toast('先選要用哪一個金額'); return; }
   const bad = checks(it).filter(([c, t]) => c === 'bad' && !t.startsWith('這批裡面'));
   if (bad.length && !confirm(bad.map(x => x[1]).join('\n') + '\n\n還是要確認這張嗎？')) return;
-  if (it.notes === '' && it.data.handwritten) it.notes = defaultNotes(it.data);
-  it.status = 'confirmed'; save(it);
-  it._stamp = true; refresh(it); delete it._stamp;
-  nextPending(it);
+  if (!it.notes) it.notes = defaultNotes(it.data);
+  stampIt(it);
 }
 
-function nextPending(after) {
-  const list = reviewList();
-  const i = list.indexOf(after);
-  const next = list.slice(i + 1).concat(list.slice(0, i)).find(x => x.status === 'error' || (x.status === 'ready' && !dupOf(x)));
-  if (!next) { toast('這批都確認完了，回「記帳」按「已確認」寫入試算表', 3500); return; }
-  const el = $('#slides').querySelector(`[data-id="${next.id}"]`);
-  if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }), 520); // 等印章蓋好
+/** 蓋章：先留在原位讓人看到，再收到後面、換下一張還沒確認的 */
+function stampIt(it) {
+  it.status = 'confirmed'; save(it);
+  hold.add(it.id);
+  it._stamp = true; refresh(it); delete it._stamp;
+  setTimeout(() => {
+    hold.delete(it.id);
+    if (location.hash === '#review') renderReview(curSlide()?.dataset.id === it.id ? 'next' : undefined);
+  }, 560);
+  const rec = recordedAll(), left = reviewList().filter(x => !hold.has(x.id)).map(x => rankOf(x, rec));
+  if (left.includes(0)) return;
+  const n = left.filter(x => x === 1).length;
+  toast(n ? `讀好的都確認了，還有 ${n} 張在讀，讀好會自動跳出來` : '這批都確認完了，回「記帳」按「已確認」寫入試算表', 3500);
 }
 
 // ───────── 寫入 ─────────
@@ -1500,7 +1597,7 @@ function renderWrite() {
 function slipsOf(it) {
   const d = it.data, vendor = d.vendor.trim(), hash = it.hash || 'u' + it.id.slice(0, 12);
   const base = { vendor, vendorFullName: d.vendor_full_name || '', category: d.category, categoryGroup: cats().includes(d.category) ? undefined : (d.catGroup === '食材' ? '食材' : '費用') };
-  if (!isStmt(it)) return [{ ...base, id: it.id, month: d.date.slice(0, 7).replace('-', '.'), date: d.date.replace(/-/g, '/'), no: (d.doc_no || '').trim(), amount: num(d.total) || 0, notes: it.notes || '', hash }];
+  if (!isStmt(it)) return [{ ...base, id: it.id, month: slipMonth(d), date: d.date.replace(/-/g, '/'), no: (d.doc_no || '').trim(), amount: num(d.total) || 0, notes: it.notes || '', hash }];
   return stmtPlan(it).filter(p => p.state === 'new').map(p => ({ ...base, id: `${it.id}:${p.i}`, month: p.dt.slice(0, 7).replace('-', '.'), date: p.dt.replace(/-/g, '/'), no: String(p.x.doc_no || '').trim(),
     amount: p.a, notes: p.x.kind === '退空瓶' ? '退空瓶（總單）' : p.a < 0 ? '折抵（總單）' : '從總單補記', hash: `${hash}#L${p.i}_${p.a}` }));
 }
@@ -1611,6 +1708,7 @@ function resume() {
   if (n) pumpReads();
   if (store.get('writeQueued', false) && !doWrite.busy) doWrite(true); else pumpPhotos();
   flushCredit();
+  if (cfg().url && Date.now() - (store.get('info', {}).at || 0) > 30000) ping(true).then(() => loadBooks()).then(() => { if (atHome()) renderHome(); }); // 別台可能寫過了
 }
 
 // ───────── 看帳 ─────────
@@ -1925,20 +2023,28 @@ function editSlip(month, row) {
   const catOpts = [...new Set([...cats(), s.category])].map(c => `<option ${c === s.category ? 'selected' : ''}>${esc(c)}</option>`).join('');
   openDlg('改這張單', `<div class="f grid2">
       <label class="full">廠商<input data-e="vendor" list="dlg-vl" value="${esc(s.vendor)}"><datalist id="dlg-vl">${vendors().map(v => `<option value="${esc(v.name)}">`).join('')}</datalist></label>
-      <label>日期<input type="date" data-e="date" value="${esc(normDate(s.date))}"></label>
-      <label>分類<select data-e="category">${catOpts}</select></label>
+      <label>單據日期<input type="date" data-e="date" value="${esc(normDate(s.date))}"></label>
+      <label>記到哪個月<select data-e="month">${feeOpts({ fee_month: month })}</select></label>
+      <label class="full">分類<select data-e="category">${catOpts}</select></label>
       <label>單號<input data-e="no" value="${esc(s.no)}"></label>
       <label>金額<input class="total" data-e="amount" inputmode="decimal" value="${esc(s.amount)}"></label>
       <label class="full">備註<textarea data-e="notes">${esc(s.notes)}</textarea></label>
     </div>
-    <p class="muted dlg-note">改日期換到別的月份，會自動搬到那個月。</p>
+    <p class="muted dlg-note">單據日期跟費用的月份可以不一樣，例如 10/31 開的 11 月清潔費。換了月份會自動搬到那一頁。</p>
     <div class="actions"><button class="big-btn ok-btn" data-dlg="save">儲存</button><button class="big-btn" data-dlg="close">取消</button></div>`, {
+    change: e => { // 改日期：月份本來就跟著日期的，一起換；自己選過月份就不動
+      const el = $('#dlg-body [data-e="month"]'), k = e.target.dataset.e;
+      if (k === 'month') el.dataset.own = 1;
+      if (k !== 'date' || el.dataset.own || month !== monOf(normDate(s.date)) || !isMon(monOf(e.target.value))) return;
+      el.innerHTML = feeOpts({ fee_month: monOf(e.target.value) });
+    },
     save: async btn => {
       const date = dlgVal('date'), vendor = dlgVal('vendor').trim(), amount = num(dlgVal('amount'));
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !vendor || amount === null) { toast('日期、廠商、金額都要填'); return; }
       btn.disabled = true; btn.textContent = '儲存中…';
-      const slip = { month: date.slice(0, 7).replace('-', '.'), date: date.replace(/-/g, '/'), vendor, no: dlgVal('no').trim(),
-        category: dlgVal('category'), amount, notes: dlgVal('notes') };
+      const mon = dlgVal('month') || monOf(date), notes = dlgVal('notes').replace(/^\d{1,2} 月的費用(；|$)/, '');
+      const slip = { month: mon, date: date.replace(/-/g, '/'), vendor, no: dlgVal('no').trim(),
+        category: dlgVal('category'), amount, notes: [mon !== monOf(date) ? feeNote({ fee_month: mon, date }) : '', notes].filter(Boolean).join('；') };
       try {
         await callSheet({ action: 'update', old: { month, row: s.row, vendor: s.vendor, no: s.no, amount: s.amount, date: s.date }, slip });
         // 這支手機的紀錄也跟著改，總檢查才不會說「不一樣」
@@ -2014,7 +2120,7 @@ function auditMonth(m) {
   slips.forEach(s => {
     if (!plNames.has(s.category)) add('cat', 'bad', `分類「${s.category}」在損益表上沒有這一行，這張的金額沒有算進去`, s);
     const dm = normDate(s.date).slice(0, 7).replace('-', '.');
-    if (dm && dm !== m.month) add('date', 'warn', `日期是 ${s.date}，卻記在 ${Number(m.month.slice(5))} 月`, s);
+    if (dm && dm !== m.month && !String(s.notes || '').startsWith(`${Number(m.month.slice(5))} 月的費用`)) add('date', 'warn', `日期是 ${s.date}，卻記在 ${Number(m.month.slice(5))} 月`, s);
     if (!s.photo) add('photo', 'warn', '沒有照片', s);
   });
   const groupBy = (arr, key) => { const o = {}; arr.forEach(s => { const k = key(s); if (k) (o[k] = o[k] || []).push(s); }); return Object.values(o).filter(a => a.length > 1); };
@@ -2358,6 +2464,30 @@ function pickReportFiles(fallback) {
   inp.accept = '.csv,.pdf,text/csv,text/comma-separated-values,application/pdf,application/vnd.ms-excel,text/plain';
   inp.onchange = () => { if (inp.files && inp.files.length) reportFlow([...inp.files], fallback); };
   inp.click();
+}
+
+/** 電腦：照片、檔案、整個資料夾直接拖進來 */
+async function droppedFiles(dt) {
+  const roots = [...dt.items].map(x => x.webkitGetAsEntry?.()).filter(Boolean), out = [];
+  if (!roots.some(x => x.isDirectory)) return [...dt.files];
+  const walk = async e => {
+    if (e.isFile) { out.push(await new Promise((ok, bad) => e.file(ok, bad))); return; }
+    const rd = e.createReader();
+    for (let list; (list = await new Promise((ok, bad) => rd.readEntries(ok, bad))).length;) for (const x of list) await walk(x);
+  };
+  for (const e of roots) await walk(e);
+  return out.filter(f => !f.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+function setupDrop() {
+  const has = e => [...(e.dataTransfer?.types || [])].includes('Files'), show = on => document.body.classList.toggle('dropping', on);
+  let t;
+  addEventListener('dragover', e => { if (!has(e)) return; e.preventDefault(); const no = $('#dlg').open; e.dataTransfer.dropEffect = no ? 'none' : 'copy'; show(!no); clearTimeout(t); t = setTimeout(() => show(false), 250); });
+  addEventListener('drop', async e => {
+    if (!has(e)) return;
+    e.preventDefault(); show(false);
+    if ($('#dlg').open) return;
+    try { const fs = await droppedFiles(e.dataTransfer); if (fs.length) takeFiles(fs); } catch (err) { toast('拖進來的檔案讀不到：' + err.message, 4000); }
+  });
 }
 
 /** 「選檔案」：照片當單據讀，其他的當營收、薪資檔認 */
@@ -2913,6 +3043,9 @@ async function boot() {
   $('#btn-do-write').onclick = () => doWrite(false);
   $('#btn-save').onclick = saveSettings;
   $('#btn-clear-written').onclick = () => { if (confirm('清掉手機上「最近寫入」的紀錄？（試算表不受影響）')) { store.set('history', []); toast('清掉了'); } };
+  if (matchMedia('(hover: hover) and (pointer: fine)').matches && !navigator.maxTouchPoints) { $('#in-camera').multiple = true; $('#in-camera').removeAttribute('capture'); } // 電腦沒有相機可以拍：「拍單據」一樣可以選很多張
+  setupDrop();
+  $('#add-bad').onclick = e => { if (e.target.closest('button')) { badPhotos = []; renderBadPhotos(); } };
   for (const id of ['#in-camera', '#in-album']) {
     $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
     $(id).onclick = e => { // 連一張都不夠：拍之前就先說，不要白拍
@@ -2958,7 +3091,7 @@ async function boot() {
 function autoUpdate() {
   const sw = navigator.serviceWorker;
   let had = !!sw.controller, touched = false, ready = false, busyAdd = false;
-  const free = () => ['', '#home', '#books'].includes(location.hash) && !touched && !$('#dlg').open && !reading && !readQueue.length && !doWrite.busy && !pumpPhotos.busy;
+  const free = () => ['', '#home', '#books'].includes(location.hash) && !touched && !$('#dlg').open && !reading && !readQueue.length && !incoming && !doWrite.busy && !pumpPhotos.busy;
   const swap = () => { if (free()) location.reload(); else $('#new-ver').hidden = false; };
   addEventListener('pointerdown', () => { touched = true; }, true);
   $('#new-ver').onclick = async () => {

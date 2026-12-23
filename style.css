@@ -510,6 +510,15 @@ body[data-page=review] .toast { bottom: calc(env(safe-area-inset-bottom) + 92px)
 .new-ver { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 10px); transform: translateX(-50%); z-index: 55; min-height: 48px; padding: 0 22px;
   border: 0; border-radius: 24px; background: var(--seal); color: #fff; font: inherit; font-weight: 600; white-space: nowrap; box-shadow: 0 10px 26px -10px rgba(0, 0, 0, .55); }
 .new-ver[hidden] { display: none; }
+/* 加照片：處理第幾張 */
+.adding { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 10px); transform: translateX(-50%); z-index: 54; min-width: 220px; padding: 12px 22px 15px; overflow: hidden; text-align: center;
+  border-radius: 14px; background: var(--brand); color: #fff; font-size: .95rem; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: 0 8px 24px -8px rgba(0, 0, 0, .45); pointer-events: none; }
+.adding[hidden] { display: none; }
+.adding i { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: currentColor; opacity: .75; transform: scaleX(0); transform-origin: 0 50%; transition: transform .2s ease-out; }
+.add-bad { margin-top: 14px; padding: 13px 15px; border: 1.5px solid var(--seal); border-radius: 12px; font-size: .9rem; }
+.add-bad p { margin: 5px 0 10px; overflow-wrap: anywhere; }
+/* 電腦：照片拖進來 */
+body.dropping::after { content: '放開就加進來'; position: fixed; inset: 12px; z-index: 80; display: grid; place-items: center; border: 3px dashed var(--ink); border-radius: 20px; background: color-mix(in srgb, var(--paper) 88%, transparent); color: var(--text); font-size: 1.4rem; font-weight: 700; pointer-events: none; }
 .empty { text-align: center; padding: 48px 16px; color: var(--muted); }
 
 /* ───────── 對話框：手機從下面上來，iPad 在中間 ───────── */
