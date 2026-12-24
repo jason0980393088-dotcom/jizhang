@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.14.0';
+const VER = '1.14.1';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯網路', '清潔耗材', '行銷廣告', '平台與刷卡手續費', '設備修繕'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
 // 2026/12/11 合併前的舊分類 → 新分類
@@ -1071,7 +1071,9 @@ function fixedAdd() {
 }
 
 // ───────── 沒單據的支出：手續費、計程車這種，填一填直接記進試算表（跟單據放在同一張清單，不用照片） ─────────
-const FEE = '平台與刷卡手續費', FEE_NAMES = ['刷卡手續費', 'LINE Pay 手續費', 'Uber Eats 手續費', '全支付手續費'];
+const FEE = '平台與刷卡手續費'; // 各平台加在一起，一個月記一筆總數（使用者自己加）
+/** 那個月已經記過的手續費 */
+const feeDone = m => plainRows().filter(s => s.month === m && s.category === FEE);
 const NO_SLIP = '沒有單據';
 /** 指紋 n- 開頭的就是沒單據的 */
 const noSlip = s => /^n-/.test(s.hash || '');
@@ -1084,7 +1086,7 @@ function renderPlain() {
   const L = plainRows().filter(s => s.month >= from).sort((a, b) => b.month.localeCompare(a.month) || normDate(b.date).localeCompare(normDate(a.date)));
   const html = !books() ? '' : `<h2 class="sub">沒單據的支出<small>手續費、計程車這種</small></h2><ul class="fixed">${
     miss.length ? `<li><button data-plain-fee="${miss[0]}"><span class="fx-n">${FEE}</span><span class="fx-miss">缺 ${miss.map(m => Number(m.slice(5))).join('、')} 月</span>${icon('next')}</button></li>` : ''}${
-    L.map(s => `<li><button data-plain="${esc(s.row)}" data-m="${esc(s.month)}"><span class="fx-n">${esc(s.vendor)}<small>${monShort(s.month)}　${esc(s.category)}</small></span><span class="amt">${money(s.amount)}</span>${icon('next')}</button></li>`).join('')
+    L.map(s => `<li><button data-plain="${esc(s.row)}" data-m="${esc(s.month)}"><span class="fx-n">${esc(s.vendor)}<small>${monShort(s.month)}${s.category === s.vendor ? '' : `　${esc(s.category)}`}</small></span><span class="amt">${money(s.amount)}</span>${icon('next')}</button></li>`).join('')
   }<li><button data-plain-add class="fx-add">${icon('plus')}<span class="fx-n">記一筆</span></button></li></ul>`;
   if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
 }
@@ -1098,9 +1100,10 @@ function plainFlow(opt = {}, old = null) {
   for (let i = mIdx(FIRST_NEW); i <= mIdx(cur); i++) ms.push(mName(i));
   const m0 = old ? old.month : opt.month || cur;
   if (!ms.includes(m0)) ms.push(m0);
-  const sug = [...new Set([...(cats().includes(FEE) ? FEE_NAMES : []), ...plainRows().reverse().map(s => s.vendor)])].slice(0, 10);
+  const sug = [...new Set([...(cats().includes(FEE) ? [FEE] : []), ...plainRows().reverse().map(s => s.vendor)])].slice(0, 10);
   const catList = [...new Set([...cats().filter(c => c !== INS), ...(old ? [old.category] : [])])];
   const el = k => $('#dlg-body').querySelector(`[data-e="${k}"]`), nm = () => dlgVal('name').trim(), amt = () => num(dlgVal('amount').replace(/[^\d.]/g, ''));
+  const name0 = old ? old.vendor : opt.category === FEE ? FEE : '';
   let id = '', sent = '', ownCat = !!old, ownMon = !!(old || opt.month), busy = false;
   const guess = n => /手續費/.test(n) && cats().includes(FEE) ? FEE : catOfVendor(n);
   const paint = () => {
@@ -1108,7 +1111,9 @@ function plainFlow(opt = {}, old = null) {
     $('#dlg-body').querySelectorAll('[data-dlg=pick]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.n === n)));
     const okDay = /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= firstDay() && ms.includes(monOf(day)), ok = n && a > 0 && c && okDay;
     if (day && !okDay) w.push(['bad', day < firstDay() ? LOCKED : '日期還沒到，請看一下']);
-    if (n && okDay && !old) recordedAll().filter(r => r.vendor === n && monOf(r.date) === m).forEach(r => w.push(['warn', `${monShort(m)}已經記過「${n}」${money(r.amount)}（${slashDay(r.date).slice(5)}），這筆會再加上去`]));
+    const fee = !old && c === FEE && okDay ? feeDone(m) : [];
+    if (fee.length) w.push(['warn', `${monShort(m)}的手續費已經記過 ${money(fee.reduce((t, r) => t + num(r.amount), 0))}，這筆會再加上去。要改總數的話，在首頁或看帳按那一筆改`]);
+    else if (n && okDay && !old) recordedAll().filter(r => r.vendor === n && monOf(r.date) === m).forEach(r => w.push(['warn', `${monShort(m)}已經記過「${n}」${money(r.amount)}（${slashDay(r.date).slice(5)}），這筆會再加上去`]));
     const x = c && fixedOf(c), f = x && okDay ? fixedAt(x, m) : 0, man = c && okDay && !x ? manualOf(m, c) : 0;
     if (f) w.push(['warn', `「${c}」每個月固定已經算 ${money(f)}，這筆會再加上去。同一筆錢不要算兩次`]);
     if (man) w.push(['warn', `${monShort(m)}「${c}」已經手打了 ${money(man)}，這筆會再加上去。同一筆錢不要算兩次`]);
@@ -1121,6 +1126,8 @@ function plainFlow(opt = {}, old = null) {
     if (busy) return;
     const n = nm(), amount = amt(), day = dlgVal('date'), month = monOf(day), category = dlgVal('category'), memo = dlgVal('notes').trim();
     if (!old && recordedAll().some(r => r.vendor === n && r.date === day && near(r.amount, amount)) && !confirm(`${slashDay(day)} 已經記過「${n}」${money(amount)}。\n\n還是要再記一筆嗎？`)) return;
+    const fee = !old && category === FEE ? feeDone(month) : [];
+    if (fee.length && !confirm(`${monShort(month)}的手續費已經記過 ${money(fee.reduce((t, r) => t + num(r.amount), 0))}。\n\n還是要再加 ${money(amount)} 上去嗎？`)) return;
     const slip = { month, date: slashDay(day), vendor: n, no: old ? old.no : '', category, amount, notes: [NO_SLIP, memo].filter(Boolean).join('；') };
     busy = true; paint(); btn.textContent = '寫入中…';
     try {
@@ -1156,7 +1163,7 @@ function plainFlow(opt = {}, old = null) {
     if (more && $('#dlg').open) btn.textContent = '記下來，再記一筆';
   };
   openDlg(old ? '改這一筆' : '記沒單據的支出', `<div class="f grid2">
-      <label class="full">項目<input data-e="name" maxlength="30" autocomplete="off" placeholder="例如：刷卡手續費、計程車" value="${esc(old ? old.vendor : '')}"></label>
+      <label class="full">項目<input data-e="name" maxlength="30" autocomplete="off" placeholder="例如：計程車" value="${esc(name0)}"></label>
       ${old ? '' : `<div class="full fx-sug" role="group" aria-label="常用的項目">${sug.map(c => `<button type="button" class="small-btn" data-dlg="pick" data-n="${esc(c)}" aria-pressed="false">${esc(c)}</button>`).join('')}</div>`}
       <label class="full">金額<input class="total" data-e="amount" inputmode="decimal" autocomplete="off" value="${esc(old ? old.amount : '')}"></label>
       <label>哪個月的<select data-e="month">${ms.map(m => `<option value="${m}" ${m === m0 ? 'selected' : ''}>${monTxt(m)}</option>`).join('')}</select></label>
@@ -1190,6 +1197,7 @@ function plainFlow(opt = {}, old = null) {
     del: () => { closeDlg(); deleteSlip(old.month, old.row); },
   });
   paint();
+  if (name0 && !old) el('amount').focus();
 }
 
 // ───────── 檢查 ─────────
