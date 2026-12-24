@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.11.4';
+const VER = '1.11.5';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -356,6 +356,7 @@ async function ping(quiet) {
 const cats = () => store.get('info', {}).categories || DEFAULT_CATS;
 const isFood = c => { const g = (store.get('info', {}).catGroups || []).find(x => x.name === c); return g ? g.group === '食材' : FOOD_CATS.includes(c); };
 const vendors = () => store.get('info', {}).vendors || [];
+const catOfVendor = n => vendors().find(v => v.name === n)?.category || '';
 
 // ───────── 加照片 ─────────
 const PHOTO_MAX = 2000; // 總單、一張拍兩張單時字很小
@@ -1541,7 +1542,7 @@ function onEdit(e) {
   if (!it.data) return;
   const t = e.target, d = it.data;
   if (t.dataset.sfield) {
-    if (t.dataset.sfield === 'vendor') d.vendor = t.value.trim();
+    if (t.dataset.sfield === 'vendor') { d.vendor = t.value.trim(); d.category = catOfVendor(d.vendor) || d.category; } // 分類跟著廠商換
     if (t.dataset.sfield === 'total') d.total = num(t.value);
     (d._ed = d._ed || {})[t.dataset.sfield] = 1;
     save(it);
@@ -1687,7 +1688,8 @@ function renderWrite() {
 /** 一張單（或一張總單）要寫進試算表的列 */
 function slipsOf(it) {
   const d = it.data, vendor = d.vendor.trim(), hash = it.hash || 'u' + it.id.slice(0, 12);
-  const base = { vendor, vendorFullName: d.vendor_full_name || '', category: d.category, categoryGroup: cats().includes(d.category) ? undefined : (d.catGroup === '食材' ? '食材' : '費用') };
+  const category = (isStmt(it) && catOfVendor(vendor)) || d.category; // 總單的卡片上不能選分類：已知廠商就用設定裡的
+  const base = { vendor, vendorFullName: d.vendor_full_name || '', category, categoryGroup: cats().includes(category) ? undefined : (d.catGroup === '食材' ? '食材' : '費用') };
   if (!isStmt(it)) return [{ ...base, id: it.id, month: slipMonth(d), date: d.date.replace(/-/g, '/'), no: (d.doc_no || '').trim(), amount: num(d.total) || 0, notes: it.notes || '', hash }];
   return stmtPlan(it).filter(p => p.state === 'new').map(p => ({ ...base, id: `${it.id}:${p.i}`, month: p.dt.slice(0, 7).replace('-', '.'), date: p.dt.replace(/-/g, '/'), no: String(p.x.doc_no || '').trim(),
     amount: p.a, notes: p.x.kind === '退空瓶' ? '退空瓶（總單）' : p.a < 0 ? '折抵（總單）' : '從總單補記', hash: `${hash}#L${p.i}_${p.a}` }));
