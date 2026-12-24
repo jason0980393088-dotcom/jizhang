@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.14.1';
+const VER = '1.14.2';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯網路', '清潔耗材', '行銷廣告', '平台與刷卡手續費', '設備修繕'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
 // 2026/12/11 合併前的舊分類 → 新分類
@@ -1078,14 +1078,11 @@ const NO_SLIP = '沒有單據';
 /** 指紋 n- 開頭的就是沒單據的 */
 const noSlip = s => /^n-/.test(s.hash || '');
 const plainRows = () => (books()?.months || []).filter(m => m.month >= FIRST_NEW).flatMap(m => m.slips.filter(noSlip).map(s => ({ ...s, month: m.month })));
-/** 哪幾個月的手續費還沒記 */
-const feeMiss = () => cats().includes(FEE) ? missingMonths(FEE) : [];
 
 function renderPlain() {
-  const box = $('#plain-box'), miss = feeMiss(), from = prevMonth();
+  const box = $('#plain-box'), from = prevMonth();
   const L = plainRows().filter(s => s.month >= from).sort((a, b) => b.month.localeCompare(a.month) || normDate(b.date).localeCompare(normDate(a.date)));
-  const html = !books() ? '' : `<h2 class="sub">沒單據的支出<small>手續費、計程車這種</small></h2><ul class="fixed">${
-    miss.length ? `<li><button data-plain-fee="${miss[0]}"><span class="fx-n">${FEE}</span><span class="fx-miss">缺 ${miss.map(m => Number(m.slice(5))).join('、')} 月</span>${icon('next')}</button></li>` : ''}${
+  const html = !books() ? '' : `<h2 class="sub">沒單據的支出<small>計程車、手續費這種</small></h2><ul class="fixed">${
     L.map(s => `<li><button data-plain="${esc(s.row)}" data-m="${esc(s.month)}"><span class="fx-n">${esc(s.vendor)}<small>${monShort(s.month)}${s.category === s.vendor ? '' : `　${esc(s.category)}`}</small></span><span class="amt">${money(s.amount)}</span>${icon('next')}</button></li>`).join('')
   }<li><button data-plain-add class="fx-add">${icon('plus')}<span class="fx-n">記一筆</span></button></li></ul>`;
   if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
@@ -1100,10 +1097,9 @@ function plainFlow(opt = {}, old = null) {
   for (let i = mIdx(FIRST_NEW); i <= mIdx(cur); i++) ms.push(mName(i));
   const m0 = old ? old.month : opt.month || cur;
   if (!ms.includes(m0)) ms.push(m0);
-  const sug = [...new Set([...(cats().includes(FEE) ? [FEE] : []), ...plainRows().reverse().map(s => s.vendor)])].slice(0, 10);
+  const sug = [...new Set(plainRows().reverse().map(s => s.vendor))].slice(0, 10);
   const catList = [...new Set([...cats().filter(c => c !== INS), ...(old ? [old.category] : [])])];
   const el = k => $('#dlg-body').querySelector(`[data-e="${k}"]`), nm = () => dlgVal('name').trim(), amt = () => num(dlgVal('amount').replace(/[^\d.]/g, ''));
-  const name0 = old ? old.vendor : opt.category === FEE ? FEE : '';
   let id = '', sent = '', ownCat = !!old, ownMon = !!(old || opt.month), busy = false;
   const guess = n => /手續費/.test(n) && cats().includes(FEE) ? FEE : catOfVendor(n);
   const paint = () => {
@@ -1163,8 +1159,8 @@ function plainFlow(opt = {}, old = null) {
     if (more && $('#dlg').open) btn.textContent = '記下來，再記一筆';
   };
   openDlg(old ? '改這一筆' : '記沒單據的支出', `<div class="f grid2">
-      <label class="full">項目<input data-e="name" maxlength="30" autocomplete="off" placeholder="例如：計程車" value="${esc(name0)}"></label>
-      ${old ? '' : `<div class="full fx-sug" role="group" aria-label="常用的項目">${sug.map(c => `<button type="button" class="small-btn" data-dlg="pick" data-n="${esc(c)}" aria-pressed="false">${esc(c)}</button>`).join('')}</div>`}
+      <label class="full">項目<input data-e="name" maxlength="30" autocomplete="off" placeholder="例如：計程車、刷卡手續費" value="${esc(old ? old.vendor : '')}"></label>
+      ${old || !sug.length ? '' : `<div class="full fx-sug" role="group" aria-label="常用的項目">${sug.map(c => `<button type="button" class="small-btn" data-dlg="pick" data-n="${esc(c)}" aria-pressed="false">${esc(c)}</button>`).join('')}</div>`}
       <label class="full">金額<input class="total" data-e="amount" inputmode="decimal" autocomplete="off" value="${esc(old ? old.amount : '')}"></label>
       <label>哪個月的<select data-e="month">${ms.map(m => `<option value="${m}" ${m === m0 ? 'selected' : ''}>${monTxt(m)}</option>`).join('')}</select></label>
       <label>日期<input type="date" data-e="date" min="${firstDay()}" max="${dayStr(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0))}" value="${esc(old ? normDate(old.date) : dayIn(m0))}"></label>
@@ -1197,7 +1193,6 @@ function plainFlow(opt = {}, old = null) {
     del: () => { closeDlg(); deleteSlip(old.month, old.row); },
   });
   paint();
-  if (name0 && !old) el('amount').focus();
 }
 
 // ───────── 檢查 ─────────
@@ -3567,7 +3562,6 @@ async function boot() {
   $('#fixed-box').onclick = e => { const b = e.target.closest('[data-fixed]'); if (b) fixedFlow(b.dataset.fixed); else if (e.target.closest('[data-fixed-add]')) fixedAdd(); };
   $('#plain-box').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.plainFee) plainFlow({ month: b.dataset.plainFee, category: FEE });
     else if (b.dataset.plain) editSlip(b.dataset.m, b.dataset.plain);
     else plainFlow();
   };
