@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.11.3';
+const VER = '1.11.4';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -18,9 +18,11 @@ const CAT_HINT = {
   修繕: '水電修理、設備維修', 網路資訊: '網路、電話、資訊管理', 生財設備: '買設備或器具（冰箱、機器）',
 };
 const DOC_TYPES = ['銷貨單', '統一發票', '收據', '繳費單', '對帳單', '其他'];
-const PRICE = { 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20] }; // 美元／百萬 token
+const SONNET = 'claude-sonnet-5-6', OPUS = 'claude-opus-5-6';
+const NEWER = { 'claude-sonnet-5-5': SONNET, 'claude-opus-5-5': OPUS }; // 以前存的設定、單據換成新版
+const PRICE = { [SONNET]: [2, 10], [OPUS]: [4, 20], 'claude-sonnet-5-5': [2, 10], 'claude-sonnet-5': [2, 10], 'claude-opus-5-5': [4, 20] }; // 美元／百萬 token
 const USD_TWD = 32;
-const PER = { 'claude-sonnet-5-5': 0.0175, 'claude-opus-5-5': 0.05, report: 0.03 }; // 讀一張大約多少美元；讀過幾張後改用實際平均
+const PER = { [SONNET]: 0.0185, [OPUS]: 0.045, report: 0.03 }; // 讀一張大約多少美元；讀過幾張後改用實際平均
 const SPARE = 1.2; // 預估多抓兩成（總單、長單比較貴）
 const READ_PARALLEL = 3;
 const WRITE_BATCH = 25; // 只送金額，照片另外傳
@@ -55,7 +57,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('jz.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { localStorage.setItem('jz.' + k, JSON.stringify(v)); },
 };
-const cfg = () => store.get('cfg', { key: '', url: '', token: '', model: 'claude-sonnet-5-5' });
+const cfg = () => { const c = store.get('cfg', { key: '', url: '', token: '', model: SONNET }); c.model = NEWER[c.model] || c.model || SONNET; return c; };
 
 let dbp;
 function db() {
@@ -216,7 +218,7 @@ function renderHome() {
 
 // ───────── Claude 餘額：Claude 沒有開放查餘額，填一次官網上的數字，之後照每次讀單的花費往下扣 ─────────
 const creditLeft = () => { if (store.get('creditOut', false)) return 0; const c = store.get('info', {})?.credit; return c ? Math.max(0, c.base - c.used - store.get('creditPend', 0)) : null; };
-const per = k => { const p = store.get('per', {})[k]; return p && p.n >= 3 ? p.usd / p.n : PER[k] || PER['claude-opus-5-5']; };
+const per = k => { const p = store.get('per', {})[k]; return p && p.n >= 3 ? p.usd / p.n : PER[k] || PER[NEWER[k]] || PER[OPUS]; };
 const usdTxt = u => `US$${u.toFixed(2)}`, twd = u => `約 NT$${Math.round(u * USD_TWD).toLocaleString()}`;
 const shotsOf = it => it.pages && it.pages.length > 1 ? it.pages.length : 1;
 /** 已經加進來、還沒讀完的照片要花的錢 */
@@ -523,9 +525,9 @@ function systemPrompt() {
 規則：
 - 日期：民國年要換成西元（民國 115 年＝2026 年）。格式 YYYY-MM-DD。用「交易日期」「單據日期」或開單日期，不要用付款日。
 - fee_month：單據上清楚印著這筆費用是「哪一個月」的，才填那個月，格式 YYYY-MM。例如科目寫「11月清潔費」、列帳年月 1151101-1151130，就填 2026-11，就算開單日是 10 月 31 日。只看費用的名稱或計費期間，不要用開單日、繳款期限、收款章的日期去推。計費期間跨到兩個月（例如水費、電費）、一般進貨單、發票、對帳單，或沒有寫，都填 null。
-- doc_no：單據號碼／發票號碼，照單據上原樣抄寫，每一碼都要看清楚。
+- doc_no：單據號碼／發票號碼，照單據上原樣抄寫，每一碼都要看清楚。有幾碼被污漬、摺痕蓋住時，只抄看得到的，並在 uncertain 寫「單號被蓋住」。
 - 金額一律是數字，不要逗號或貨幣符號。
-- amounts：這一頁每一個品項的「金額」欄，照順序只列數字，不要品名。看不清楚的那一列跳過，並寫在 uncertain。
+- amounts：這一頁每一個品項的「金額」欄，照順序只列數字，不要品名。看不清楚的那一列跳過，並寫在 uncertain。金額欄本來就空白的（例如只寫「1包」的贈品）直接跳過，不要自己用單價推算，也不要寫進 uncertain。
 - 退空瓶、退空籃、退空桶：一般單據右邊的退瓶欄（手寫退幾個空瓶、空籃）不要管，不要寫進 handwritten 或 uncertain，也不要從 total 扣掉。退瓶的錢只看對帳單。
 - handwritten：會影響金額的手寫字才寫（例如更正數量、劃掉一項、改過的總計），用一句中文說明。簽名、打勾、看不出意思的數字都不要寫。沒有就填空字串。
 - vendor：如果是下面「已知廠商」之一，填清單上的簡稱。否則填簡短的名稱（去掉「股份有限公司」「有限公司」「企業社」）。vendor_full_name 填單據上的完整名稱。看不到就填空字串。
@@ -569,7 +571,7 @@ function errText(e) {
 }
 
 async function readSlip(it, model) {
-  it.status = 'reading'; it.error = ''; it.model = model || it.model || cfg().model;
+  it.status = 'reading'; it.error = ''; it.model = model || NEWER[it.model] || it.model || cfg().model;
   if (it.data && it.notes === defaultNotes(it.data)) it.notes = ''; // 自動帶的備註，重讀後要換新的
   save(it); refresh(it);
   try {
@@ -622,11 +624,12 @@ const lineKey = x => `${normDate(x.date)}|${noKey(x.doc_no)}|${num(x.amount)}`;
 /** 好幾頁合成一張：廠商、單號、日期用第一個看得到的，總計用最後一頁印的 */
 function joinData(pages, keep) {
   const ds = pages.map(p => p.data), first = k => ds.map(d => d[k]).find(v => v !== null && v !== undefined && v !== ''), last = k => ds.map(d => d[k]).filter(v => v !== null && v !== undefined && v !== '').pop() ?? null;
+  const no = ds.map(d => d.doc_no).filter(v => rawNo(v)).sort((a, b) => rawNo(b).length - rawNo(a).length)[0] || null; // 有一頁的單號被污漬蓋到：用完整的那個
   const seen = new Set(), lines = ds.flatMap(d => d.statement_lines).filter(x => { const k = lineKey(x); if (seen.has(k)) return false; seen.add(k); return true; });
-  const d = { ...ds[0], doc_type: first('doc_type'), vendor: first('vendor') || '', vendor_full_name: first('vendor_full_name') || '', date: first('date') || null, fee_month: first('fee_month') || null, doc_no: first('doc_no') || null,
+  const d = { ...ds[0], doc_type: first('doc_type'), vendor: first('vendor') || '', vendor_full_name: first('vendor_full_name') || '', date: first('date') || null, fee_month: first('fee_month') || null, doc_no: no,
     category: (ds.find(x => x.vendor) || ds[0]).category, total: last('total'), tax: last('tax'), period_from: first('period_from') || null, period_to: last('period_to'),
     page_total: Math.max(0, ...ds.map(x => x.page_total || 0)) || null, part: ds.some(x => x.part === 'top') && !ds.some(x => x.part === 'rest') && last('total') === null ? 'top' : 'full',
-    cut: ds.some(x => x.cut || x.part !== 'full'), amounts: ds.flatMap(x => x.amounts), handwritten: [...new Set(ds.map(x => x.handwritten).filter(Boolean))].join('；'), uncertain: [...new Set(ds.flatMap(x => x.uncertain))], statement_lines: lines };
+    cut: ds.some(x => x.cut || x.part !== 'full'), amounts: ds.flatMap(x => x.amounts), handwritten: [...new Set(ds.map(x => x.handwritten).filter(Boolean))].join('；'), uncertain: [...new Set(ds.flatMap(x => no && rawNo(x.doc_no) !== rawNo(no) ? x.uncertain.filter(u => !/單號/.test(u)) : x.uncertain))], statement_lines: lines };
   for (const k of Object.keys(keep?._ed || {})) d[k] = keep[k]; // 使用者改過的欄位不要蓋掉
   if (keep?._ed) d._ed = keep._ed;
   return normalize(d);
@@ -644,16 +647,46 @@ async function stitch(pages) {
   return new Promise(ok => cv.toBlob(b => ok(b || bs[0]), 'image/jpeg', 0.85));
 }
 
+const rawNo = v => String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+/** 兩張拍到的是同一張單的不同頁（不是同一頁拍兩次）。頁碼有時會讀錯，品項金額大多不一樣也算 */
+function otherPage(a, b) {
+  if (Math.max(a.data.page_total || 0, b.data.page_total || 0) < 2) return false;
+  const p = pageNos(a), q = pageNos(b);
+  if (p.length && q.length && !p.some(n => q.includes(n))) return true;
+  const m = a.data.amounts, rest = [...b.data.amounts], small = Math.min(m.length, rest.length);
+  if (!small) return false;
+  const hit = m.filter(x => { const i = rest.indexOf(x); if (i < 0) return false; rest.splice(i, 1); return true; }).length;
+  return hit < small / 2;
+}
+/** 單號對不起來，但其他都說是同一張：廠商、日期、總頁數一樣，頁碼一張接一張，總價也一樣（或其中一頁沒印總價、單號只是少幾碼） */
+function smudged(a, b) {
+  const x = a.data, y = b.data, p = pageNos(a), q = pageNos(b), t = num(x.total), u = num(y.total), m = rawNo(x.doc_no), n = rawNo(y.doc_no);
+  if (!x.vendor || x.vendor !== y.vendor || !normDate(x.date) || normDate(x.date) !== normDate(y.date)) return false;
+  if (!(x.page_total > 1) || x.page_total !== y.page_total || !p.length || !q.length || p.some(k => q.includes(k))) return false;
+  if (t !== null && u !== null) return near(t, u);
+  return (t !== null || u !== null) && Math.min(m.length, n.length) >= 6 && Math.abs(m.length - n.length) <= 3 && (m.startsWith(n) || n.startsWith(m));
+}
+const sameOrBlank = (a, b) => !a || !b || a === b;
+/** 同一張總單拍了兩次：回要留的那張。每一筆的日期、金額都要一樣；一張比較完整就留完整的 */
+function stmtTwin(a, b) {
+  const x = a.data, y = b.data, key = d => d.statement_lines.map(l => `${normDate(l.date)}|${num(l.amount)}`), p = key(x), q = key(y);
+  if (!p.length || !q.length || !sameOrBlank(x.vendor, y.vendor) || !sameOrBlank(x.period_from, y.period_from) || !sameOrBlank(x.period_to, y.period_to)) return null;
+  if (Math.min(p.length, q.length) < 3 && !(x.vendor && y.vendor && x.period_from && y.period_from)) return null; // 筆數太少又看不到是誰的，不敢說一樣
+  if (num(x.total) !== null && num(y.total) !== null && !near(num(x.total), num(y.total))) return null;
+  const within = (s, l) => { const r = [...l]; return s.every(k => { const i = r.indexOf(k); if (i < 0) return false; r.splice(i, 1); return true; }); };
+  return within(q, p) ? a : within(p, q) ? b : null;
+}
+
 /** a 在前、b 在後，是不是同一張單的不同頁 */
 function samePaper(a, b) {
   const x = a.data, y = b.data;
   if (!x || !y || isStmt(a) !== isStmt(b) || x.doc_type === '其他' || y.doc_type === '其他') return false;
   if (x.vendor && y.vendor && x.vendor !== y.vendor) return false;
   if (!isStmt(a) && x.date && y.date && normDate(x.date) !== normDate(y.date)) return false; // 日期、單號都要對得上
-  const newPage = !pageNos(b).some(n => pageNos(a).includes(n));
-  if (isStmt(a)) return !!x.vendor && x.vendor === y.vendor && (x.period_from || '') === (y.period_from || '') && (x.period_to || '') === (y.period_to || '')
+  const newPage = !pageNos(b).some(n => pageNos(a).includes(n)) || otherPage(a, b);
+  if (isStmt(a)) return (x.vendor && y.vendor ? true : !!(x.vendor || y.vendor) && !!x.period_from && newPage) && (x.period_from || '') === (y.period_from || '') && (x.period_to || '') === (y.period_to || '')
     && y.statement_lines.length > 0 && !y.statement_lines.some(l => x.statement_lines.some(m => lineKey(l) === lineKey(m)));
-  if (!noKey(x.doc_no) || noKey(x.doc_no) !== noKey(y.doc_no)) return false;
+  if (!noKey(x.doc_no) || noKey(x.doc_no) !== noKey(y.doc_no)) return smudged(a, b);
   const paged = Math.max(x.page_total || 0, y.page_total || 0) > 1, half = (num(x.total) === null) !== (num(y.total) === null);
   return half || (newPage && paged); // 一張有總價、一張沒有：不管第幾頁，都是同一張單
 }
@@ -661,7 +694,8 @@ function samePaper(a, b) {
 /** 不記細項，所以一般單據只要有總價的那一頁：其他頁（照片也）不留。總單每一頁都有要記的單號，不能丟 */
 function keepTotalPage(it) {
   if (isStmt(it) || !it.pages || it.pages.length < 2) return false;
-  const p = [...it.pages].reverse().find(x => num(x.data.total) !== null && x.data.vendor && noKey(x.data.doc_no));
+  const ok = [...it.pages].reverse().filter(x => num(x.data.total) !== null && x.data.vendor && noKey(x.data.doc_no));
+  const p = ok.find(x => rawNo(x.data.doc_no) === rawNo(it.data.doc_no)) || ok[0]; // 單號看得清楚的那頁優先
   if (!p) return false; // 還沒看到總價，或有總價的那張看不到單號：先都留著
   const seen = pageNos(it);
   it.gone = [...(it.gone || []), ...it.pages.filter(x => x !== p).map(x => x.hash)].filter(Boolean); // 同一張照片再選一次，不用重讀
@@ -699,31 +733,49 @@ async function keepOne() {
   let n = 0;
   for (const it of [...items.values()].sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : 1))) {
     const d = it.data, k = d && noKey(d.doc_no);
-    if (!k || !d.vendor || num(d.total) === null || isStmt(it) || it.noJoin || !['ready', 'confirmed'].includes(it.status) || editing(it)) continue;
-    const keep = first.find(o => o.data.vendor === d.vendor && noKey(o.data.doc_no) === k && near(num(o.data.total), num(d.total)));
-    if (!keep) { first.push(it); continue; }
-    if (keep.status === 'ready' && (it.status === 'confirmed' || (d._ed && !keep.data._ed))) { // 要清掉的那張已經確認或改過：照它的
-      Object.assign(keep, { data: d, notes: it.notes, status: it.status, yearOk: it.yearOk, force: it.force, v: (keep.v || 0) + 1 });
-      if (it.queued) keep.queued = true;
+    if (!d || it.noJoin || !['ready', 'confirmed'].includes(it.status) || editing(it)) continue;
+    if (isStmt(it)) { // 總單拍兩次
+      const o = first.find(x => isStmt(x) && stmtTwin(x, it));
+      if (!o) { first.push(it); continue; }
+      const full = stmtTwin(o, it), part = full === o ? it : o, same = part.data.statement_lines.length === full.data.statement_lines.length;
+      if (full === it) first[first.indexOf(o)] = it;
+      for (const f of ['vendor', 'vendor_full_name', 'period_from', 'period_to', 'total']) if (full.data[f] === null || full.data[f] === '' || full.data[f] === undefined) { full.data[f] = part.data[f]; if (f === 'vendor' && full.data.vendor) full.data.category = part.data.category; }
+      await dropTwin(full, part, same); n++;
+      continue;
     }
-    keep.gone = [...new Set([...(keep.gone || []), ...(it.gone || []), it.hash, ...(it.pages || []).map(p => p.hash)])].filter(Boolean); // 同一張照片再選一次，不用重讀
-    if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
-    hold.delete(it.id); items.delete(it.id);
-    await save(keep); await dbDel(it.id); n++;
+    if (!k || !d.vendor || num(d.total) === null) continue;
+    const keep = first.find(o => !isStmt(o) && o.data.vendor === d.vendor && noKey(o.data.doc_no) === k && near(num(o.data.total), num(d.total)));
+    if (!keep) { first.push(it); continue; }
+    if (otherPage(keep, it)) continue; // 同一張單的第 1、2 頁（每頁都印總價）：不是重複，交給 joinPages 接起來
+    await dropTwin(keep, it, true); n++;
   }
   if (!n) return;
   if (location.hash === '#review') renderReview(); else if (atHome()) renderHome(); else if (location.hash === '#write') renderWrite();
   toast(`重複的 ${n} 張自動清掉了，一樣的只留一張`, 3500);
 }
+/** 清掉 it、留 keep。same＝內容一樣，it 已經確認或改過就照它的 */
+async function dropTwin(keep, it, same) {
+  const d = it.data;
+  if (same && keep.status === 'ready' && (it.status === 'confirmed' || (d._ed && !keep.data._ed))) { // 要清掉的那張已經確認或改過：照它的
+    Object.assign(keep, { data: d, notes: it.notes, status: it.status, yearOk: it.yearOk, force: it.force, v: (keep.v || 0) + 1 });
+    if (it.queued) keep.queued = true;
+  }
+  keep.gone = [...new Set([...(keep.gone || []), ...(it.gone || []), it.hash, ...(it.pages || []).map(p => p.hash)])].filter(Boolean); // 同一張照片再選一次，不用重讀
+  if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
+  hold.delete(it.id); items.delete(it.id);
+  await save(keep); await dbDel(it.id);
+}
 async function joinPages() {
   for (const it of reviewList()) {
-    if (!items.has(it.id) || it.status !== 'ready' || it.noJoin || !it.data) continue;
+    if (!items.has(it.id) || !['ready', 'confirmed'].includes(it.status) || it.noJoin || !it.data) continue;
+    const done = it.status === 'confirmed'; // 兩頁都按過確認：總價一樣才接，不然會記兩次
+    if (done && (doWrite.busy || it.queued)) continue;
     const list = reviewList(), at = list.indexOf(it);
     const mine = o => !o.dev || o.dev === DEV; // 兩張都是別台拍的，讓那一台接
-    let host = list.find(o => o !== it && !o.noJoin && ['ready', 'confirmed'].includes(o.status) && (mine(o) || mine(it)) && samePaper(o, it));
+    let host = list.find(o => o !== it && !o.noJoin && ['ready', 'confirmed'].includes(o.status) && (mine(o) || mine(it)) && (!done || (o.status === 'confirmed' && !o.queued && !isStmt(o) && near(num(o.data.total), num(it.data.total)))) && samePaper(o, it));
     // 看不到表頭的下半截：接到前一張（前一張要是還沒有總計的）
     const prev = list[at - 1];
-    if (!host && mine(it) && it.data.part === 'rest' && !noKey(it.data.doc_no) && prev && prev.status === 'ready' && !prev.noJoin && prev.data && !isStmt(prev) && num(prev.data.total) === null) host = prev;
+    if (!host && !done && mine(it) && it.data.part === 'rest' && !noKey(it.data.doc_no) && prev && prev.status === 'ready' && !prev.noJoin && prev.data && !isStmt(prev) && num(prev.data.total) === null) host = prev;
     if (host) await (host.created <= it.created || host.status === 'confirmed' ? joinInto(host, it) : joinInto(it, host));
   }
 }
@@ -761,6 +813,7 @@ async function claudeReadImage(b64, mime, model, hint) {
   learnPer(model, addCost(res.model || model, res.usage));
   if (res.stop_reason === 'refusal') throw new Error('Claude 拒絕讀這張照片，請換一張再試');
   if (res.stop_reason === 'max_tokens') throw new Error('單據太長沒讀完，請按「用 Opus 重讀」');
+  if (res.stop_reason === 'schema_enforcement_failed') throw new Error('讀到的內容格式不對，請按「重讀」');
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
   try { return JSON.parse(text); }
   catch { throw new Error('讀到的內容格式不對，請按「重讀」'); }
@@ -774,7 +827,7 @@ function learnPer(k, usd) {
 }
 function addCost(model, u) {
   if (!u) return 0;
-  const [pin, pout] = PRICE[model] || PRICE['claude-opus-5-5'];
+  const [pin, pout] = PRICE[model] || PRICE[OPUS];
   const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) * 1.25 + (u.cache_read_input_tokens || 0) * 0.1;
   const usd = (inTok * pin + (u.output_tokens || 0) * pout) / 1e6;
   const now = new Date(), m = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -1534,7 +1587,7 @@ async function onAct(e) {
   const act = b.dataset.act;
   const again = (go, m = it.model || cfg().model) => withCredit(shotsOf(it) * per(m), '重讀', go);
   if (act === 'reread') { again(() => readSlip(it)); return; }
-  if (act === 'reread-opus') { again(() => readSlip(it, 'claude-opus-5-5'), 'claude-opus-5-5'); return; }
+  if (act === 'reread-opus') { again(() => readSlip(it, OPUS), OPUS); return; }
   if (act === 'stmt-save') { saveStatement(it); return; }
   if (act === 'as-stmt' || act === 'as-slip') {
     const hint = act === 'as-stmt' ? '這張是總單（對帳單），請把上面每一筆的日期、單號、金額都列出來。' : '這張不是對帳單，是一般單據，請照一般單據讀。';
@@ -2489,6 +2542,7 @@ async function claudeReadReport(name, content) {
   });
   learnPer('report', addCost(res.model || cfg().model, res.usage));
   if (res.stop_reason === 'refusal') throw new Error('Claude 拒絕讀這份檔案');
+  if (res.stop_reason === 'schema_enforcement_failed') throw new Error('讀到的內容格式不對，請再試一次');
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
   try { return JSON.parse(text); } catch { throw new Error('讀到的內容格式不對，請再試一次'); }
 }
