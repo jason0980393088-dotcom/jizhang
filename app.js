@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.11.5';
+const VER = '1.12.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -190,6 +190,7 @@ function renderHome() {
     el.closest('.strip').classList.toggle('done', !miss.length && !!up);
   }
   renderFixed();
+  renderPlain();
   $('#card-write').classList.toggle('has', c > 0);
   const left = photosLeft().length;
   $('#n-write-hint').textContent = doWrite.busy ? '寫入中，可以離開' : c ? (store.get('writeQueued', false) ? '排隊中：會自動寫入' : '按這裡寫入試算表') : left ? `都寫好了，還有 ${left} 張照片在傳` : '確認好的在這裡等寫入';
@@ -1005,6 +1006,128 @@ function fixedAdd() {
         renderHome(); reloadBooks(); ping(true);
       } catch (e) { paint(); toast('沒新增到：' + e.message, 4500); }
     },
+  });
+  paint();
+}
+
+// ───────── 沒單據的支出：手續費、計程車這種，填一填直接記進試算表（跟單據放在同一張清單，不用照片） ─────────
+const FEE = '平台與刷卡手續費', FEE_NAMES = ['刷卡手續費', 'LINE Pay 手續費', 'Uber Eats 手續費', '全支付手續費'];
+const NO_SLIP = '沒有單據';
+/** 指紋 n- 開頭的就是沒單據的 */
+const noSlip = s => /^n-/.test(s.hash || '');
+const plainRows = () => (books()?.months || []).filter(m => m.month >= FIRST_NEW).flatMap(m => m.slips.filter(noSlip).map(s => ({ ...s, month: m.month })));
+/** 哪幾個月的手續費還沒記 */
+const feeMiss = () => cats().includes(FEE) ? missingMonths(FEE) : [];
+
+function renderPlain() {
+  const box = $('#plain-box'), miss = feeMiss(), from = prevMonth();
+  const L = plainRows().filter(s => s.month >= from).sort((a, b) => b.month.localeCompare(a.month) || normDate(b.date).localeCompare(normDate(a.date)));
+  const html = !books() ? '' : `<h2 class="sub">沒單據的支出<small>手續費、計程車這種</small></h2><ul class="fixed">${
+    miss.length ? `<li><button data-plain-fee="${miss[0]}"><span class="fx-n">${FEE}</span><span class="fx-miss">缺 ${miss.map(m => Number(m.slice(5))).join('、')} 月</span>${icon('next')}</button></li>` : ''}${
+    L.map(s => `<li><button data-plain="${esc(s.row)}" data-m="${esc(s.month)}"><span class="fx-n">${esc(s.vendor)}<small>${monShort(s.month)}　${esc(s.category)}</small></span><span class="amt">${money(s.amount)}</span>${icon('next')}</button></li>`).join('')
+  }<li><button data-plain-add class="fx-add">${icon('plus')}<span class="fx-n">記一筆</span></button></li></ul>`;
+  if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
+}
+
+/** 那個月的哪一天：這個月就今天，過完的月份就最後一天 */
+const dayIn = m => m === ymOf(new Date()) ? dayStr(new Date()) : dayStr(new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0));
+
+/** opt.month、opt.category：先幫忙選好；old：改以前記的那一筆 */
+function plainFlow(opt = {}, old = null) {
+  const cur = ymOf(new Date()), ms = [];
+  for (let i = mIdx(FIRST_NEW); i <= mIdx(cur); i++) ms.push(mName(i));
+  const m0 = old ? old.month : opt.month || cur;
+  if (!ms.includes(m0)) ms.push(m0);
+  const sug = [...new Set([...(cats().includes(FEE) ? FEE_NAMES : []), ...plainRows().reverse().map(s => s.vendor)])].slice(0, 10);
+  const catList = [...new Set([...cats().filter(c => c !== INS), ...(old ? [old.category] : [])])];
+  const el = k => $('#dlg-body').querySelector(`[data-e="${k}"]`), nm = () => dlgVal('name').trim(), amt = () => num(dlgVal('amount').replace(/[^\d.]/g, ''));
+  let id = '', sent = '', ownCat = !!old, ownMon = !!(old || opt.month), busy = false;
+  const guess = n => /手續費/.test(n) && cats().includes(FEE) ? FEE : catOfVendor(n);
+  const paint = () => {
+    const n = nm(), a = amt(), m = dlgVal('month'), c = dlgVal('category'), day = dlgVal('date'), w = [];
+    $('#dlg-body').querySelectorAll('[data-dlg=pick]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.n === n)));
+    const okDay = /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= firstDay() && ms.includes(monOf(day)), ok = n && a > 0 && c && okDay;
+    if (day && !okDay) w.push(['bad', day < firstDay() ? LOCKED : '日期還沒到，請看一下']);
+    if (n && okDay && !old) recordedAll().filter(r => r.vendor === n && monOf(r.date) === m).forEach(r => w.push(['warn', `${monShort(m)}已經記過「${n}」${money(r.amount)}（${slashDay(r.date).slice(5)}），這筆會再加上去`]));
+    const x = c && fixedOf(c), f = x && okDay ? fixedAt(x, m) : 0, man = c && okDay && !x ? manualOf(m, c) : 0;
+    if (f) w.push(['warn', `「${c}」每個月固定已經算 ${money(f)}，這筆會再加上去。同一筆錢不要算兩次`]);
+    if (man) w.push(['warn', `${monShort(m)}「${c}」已經手打了 ${money(man)}，這筆會再加上去。同一筆錢不要算兩次`]);
+    $('#fx-warn').innerHTML = w.map(([k, t]) => `<li class="${k}">${esc(t)}</li>`).join('');
+    const b = $('#dlg-body').querySelector('[data-dlg=save]'), more = $('#dlg-body').querySelector('[data-dlg=more]');
+    b.disabled = !ok || busy; if (more) more.disabled = !ok || busy;
+    b.textContent = !n ? '先填項目' : !(a > 0) ? '先填金額' : !c ? '先選分類' : !okDay ? '日期要改' : old ? '儲存' : `記到 ${monShort(m)}：${money(a)}`;
+  };
+  const save = async (btn, more) => {
+    if (busy) return;
+    const n = nm(), amount = amt(), day = dlgVal('date'), month = monOf(day), category = dlgVal('category'), memo = dlgVal('notes').trim();
+    if (!old && recordedAll().some(r => r.vendor === n && r.date === day && near(r.amount, amount)) && !confirm(`${slashDay(day)} 已經記過「${n}」${money(amount)}。\n\n還是要再記一筆嗎？`)) return;
+    const slip = { month, date: slashDay(day), vendor: n, no: old ? old.no : '', category, amount, notes: [NO_SLIP, memo].filter(Boolean).join('；') };
+    busy = true; paint(); btn.textContent = '寫入中…';
+    try {
+      const h = store.get('history', []);
+      if (old) {
+        await callSheet({ action: 'update', old: { month: old.month, row: old.row, vendor: old.vendor, no: old.no, amount: old.amount, date: old.date }, slip });
+        const r = h.find(x => x.hash === old.hash);
+        if (r) { Object.assign(r, slip, { date: day }); store.set('history', h); }
+        closeDlg(); toast('改好了');
+      } else {
+        id = id || 'n-' + crypto.randomUUID().slice(0, 13); // 斷線再按一次，同一筆不會記兩次
+        const sig = JSON.stringify(slip), first = sent || sig; sent = first;
+        const res = (await callSheet({ action: 'write', slips: [{ ...slip, id, hash: id }] })).results[0];
+        if (!res.ok) throw new Error(res.msg);
+        const real = JSON.parse(res.skipped ? first : sig); // 前一次其實有寫到：以寫進去的那筆為準
+        h.unshift({ ...real, date: normDate(real.date), hash: id, at: Date.now() });
+        store.set('history', h.slice(0, 1500));
+        // 首頁先顯示，等一下再跟試算表對
+        const b = books(), bm = b?.months?.find(x => x.month === real.month);
+        if (bm && res.row) {
+          bm.slips.push({ ...real, row: res.row, photo: '', hash: id });
+          const r = (bm.pl || []).find(x => x[1] === real.category); if (r) r[2] = (Number(r[2]) || 0) + real.amount;
+          store.set('books', b);
+        }
+        id = ''; sent = '';
+        const off = res.skipped && first !== sig;
+        toast(off ? `剛剛那次其實已經記進去了：${real.vendor} ${money(real.amount)}。要改的話，在首頁按那一筆` : `記好了：${monShort(real.month)} ${real.vendor} ${money(real.amount)}`, off ? 6000 : 3000);
+        if (more && !off) { el('name').value = ''; el('amount').value = ''; el('notes').value = ''; busy = false; paint(); el('name').focus(); } else closeDlg();
+      }
+      if (atHome()) renderHome();
+      reloadBooks(); ping(true);
+    } catch (e) { busy = false; if (btn.dataset.dlg === 'more') btn.textContent = '記下來，再記一筆'; paint(); toast(`${old ? '沒改到' : '沒記到'}：${e instanceof TypeError ? '連線中斷，再按一次就好，不會重複記' : e.message}`, 4500); return; }
+    if (more && $('#dlg').open) btn.textContent = '記下來，再記一筆';
+  };
+  openDlg(old ? '改這一筆' : '記沒單據的支出', `<div class="f grid2">
+      <label class="full">項目<input data-e="name" maxlength="30" autocomplete="off" placeholder="例如：刷卡手續費、計程車" value="${esc(old ? old.vendor : '')}"></label>
+      ${old ? '' : `<div class="full fx-sug" role="group" aria-label="常用的項目">${sug.map(c => `<button type="button" class="small-btn" data-dlg="pick" data-n="${esc(c)}" aria-pressed="false">${esc(c)}</button>`).join('')}</div>`}
+      <label class="full">金額<input class="total" data-e="amount" inputmode="decimal" autocomplete="off" value="${esc(old ? old.amount : '')}"></label>
+      <label>哪個月的<select data-e="month">${ms.map(m => `<option value="${m}" ${m === m0 ? 'selected' : ''}>${monTxt(m)}</option>`).join('')}</select></label>
+      <label>日期<input type="date" data-e="date" min="${firstDay()}" max="${dayStr(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0))}" value="${esc(old ? normDate(old.date) : dayIn(m0))}"></label>
+      <label class="full">分類<select data-e="category"><option value="">請選分類</option>${catList.map(c => `<option ${c === (old ? old.category : opt.category) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+      <label class="full">備註（可以不填）<input data-e="notes" maxlength="200" autocomplete="off" value="${esc(old ? String(old.notes || '').replace(/^沒有單據(；|$)/, '') : '')}"></label>
+    </div>
+    <ul class="warns" id="fx-warn"></ul>
+    <div class="actions"><button class="big-btn ok-btn" data-dlg="save" disabled></button><button class="big-btn" data-dlg="close">${old ? '不改' : '不記了'}</button></div>
+    ${old ? '<button class="link-btn full" data-dlg="del">刪掉這一筆</button>' : '<button class="link-btn full" data-dlg="more" disabled>記下來，再記一筆</button>'}`, {
+    input: e => {
+      if (e.target.dataset.e === 'name' && !ownCat) { const c = guess(nm()); if (catList.includes(c)) el('category').value = c; else if (!opt.category) el('category').value = ''; }
+      paint();
+    },
+    change: e => {
+      const k = e.target.dataset.e;
+      if (k === 'category') ownCat = true;
+      if (k === 'month') { ownMon = true; el('date').value = dayIn(dlgVal('month')); }
+      if (k === 'date') { ownMon = true; const m = monOf(dlgVal('date')); if (ms.includes(m)) el('month').value = m; }
+      paint();
+    },
+    pick: b => {
+      const n = b.dataset.n, c = guess(n), p = prevMonth();
+      el('name').value = n;
+      if (catList.includes(c)) { el('category').value = c; ownCat = false; }
+      // 手續費都是月底過後才知道：上個月還沒記，就先幫忙選上個月
+      if (!ownMon && c === FEE && ms.includes(p) && !recordedAll().some(r => r.vendor === n && monOf(r.date) === p)) { el('month').value = p; el('date').value = dayIn(p); }
+      paint(); el('amount').focus();
+    },
+    save: b => save(b, false), more: b => save(b, true),
+    del: () => { closeDlg(); deleteSlip(old.month, old.row); },
   });
   paint();
 }
@@ -2210,7 +2333,7 @@ function reminders(onlyMonth) {
   const cur = ymOf(now), prev = ymOf(new Date(now.getFullYear(), now.getMonth() - 1, 1));
   const targets = onlyMonth ? [onlyMonth] : [...(day <= 10 ? [prev] : []), ...(day >= 20 ? [cur] : [])];
   const seen = {};
-  b.months.forEach(m => m.slips.forEach(s => { (seen[s.vendor] = seen[s.vendor] || new Set()).add(m.month); }));
+  b.months.forEach(m => m.slips.filter(s => !noSlip(s)).forEach(s => { (seen[s.vendor] = seen[s.vendor] || new Set()).add(m.month); }));
   for (const T of targets) {
     if (T < FIRST_NEW) continue;
     const ti = mIdx(T);
@@ -2268,6 +2391,7 @@ function findSlip(month, row) {
 function editSlip(month, row) {
   const s = findSlip(month, row);
   if (!s) { toast('找不到這張，請按「重新整理」'); return; }
+  if (noSlip(s)) { plainFlow({}, { ...s, month }); return; }
   const catOpts = [...new Set([...cats(), s.category])].map(c => `<option ${c === s.category ? 'selected' : ''}>${esc(c)}</option>`).join('');
   openDlg('改這張單', `<div class="f grid2">
       <label class="full">廠商<input data-e="vendor" list="dlg-vl" value="${esc(s.vendor)}"><datalist id="dlg-vl">${vendors().map(v => `<option value="${esc(v.name)}">`).join('')}</datalist></label>
@@ -2309,7 +2433,7 @@ function editSlip(month, row) {
 async function deleteSlip(month, row) {
   const s = findSlip(month, row);
   if (!s) { toast('找不到這張，請按「重新整理」'); return; }
-  if (!confirm(`刪掉這張？\n${s.date}　${s.vendor}　${money(s.amount)}\n\n試算表裡這一列會刪掉，照片會留在雲端硬碟。`)) return;
+  if (!confirm(`刪掉這張？\n${s.date}　${s.vendor}　${money(s.amount)}\n\n試算表裡這一列會刪掉${noSlip(s) ? '' : '，照片會留在雲端硬碟'}。`)) return;
   try {
     toast('刪除中…');
     await callSheet({ action: 'delete', old: { month, row: s.row, vendor: s.vendor, no: s.no, amount: s.amount, date: s.date } });
@@ -2317,7 +2441,7 @@ async function deleteSlip(month, row) {
     const k = h.findIndex(x => x.month === month && x.vendor === s.vendor && (noKey(s.no) ? noKey(x.no) === noKey(s.no) : Math.abs((x.amount || 0) - s.amount) < 1));
     if (k >= 0) { h.splice(k, 1); store.set('history', h); }
     toast('刪掉了');
-    await loadBooks(true); ping(true);
+    await loadBooks(true); if (atHome()) renderHome(); ping(true);
   } catch (e) { toast('沒刪到：' + e.message, 4000); }
 }
 
@@ -2355,7 +2479,7 @@ function renderSearchResults() {
 
 // ───────── 總檢查 ─────────
 const CHECKS = {
-  cat: '每張單的分類都有算進損益表', date: '單據日期都在這個月', dup: '沒有重複的單', photo: '每張單都有照片',
+  cat: '每張單的分類都有算進損益表', date: '單據日期都在這個月', dup: '沒有重複的單', photo: '每張單都有照片（沒單據的支出不算）',
   phone: '試算表跟當初確認的一模一樣', pl: '損益表每一項＝手打＋單據',
   vendor: '廠商表的張數、金額對得上', stmt: '對帳單金額對得上',
 };
@@ -2369,7 +2493,7 @@ function auditMonth(m) {
     if (!plNames.has(s.category)) add('cat', 'bad', `分類「${s.category}」在損益表上沒有這一行，這張的金額沒有算進去`, s);
     const dm = normDate(s.date).slice(0, 7).replace('-', '.');
     if (dm && dm !== m.month && !String(s.notes || '').startsWith(`${Number(m.month.slice(5))} 月的費用`)) add('date', 'warn', `日期是 ${s.date}，卻記在 ${Number(m.month.slice(5))} 月`, s);
-    if (!s.photo) add('photo', 'warn', '沒有照片', s);
+    if (!s.photo && !noSlip(s)) add('photo', 'warn', '沒有照片', s);
   });
   const groupBy = (arr, key) => { const o = {}; arr.forEach(s => { const k = key(s); if (k) (o[k] = o[k] || []).push(s); }); return Object.values(o).filter(a => a.length > 1); };
   groupBy(slips, s => noKey(s.no) ? keyOf(s.vendor, s.no) : '').forEach(a => a.slice(1).forEach(s => add('dup', 'bad', `重複：「${s.vendor}」單號 ${s.no} 記了 ${a.length} 次`, s)));
@@ -3137,7 +3261,7 @@ async function mockSheet(body) {
       m.recorded.push({ month: s.month, vendor: s.vendor, no: s.no, amount: String(s.amount), hash: s.hash || '',
         date: s.date, category: s.category, notes: s.notes, photo: '' });
       if (!m.vendors.some(v => v.name === s.vendor)) m.vendors.push({ name: s.vendor, category: s.category, alias: s.vendorFullName });
-      return { id: s.id, ok: true };
+      return { id: s.id, ok: true, row: 99 + m.recorded.filter(r => r.month === s.month).length };
     });
     return done({ ok: true, results });
   }
@@ -3281,6 +3405,12 @@ async function boot() {
   $('#btn-salary').onclick = () => salaryFlow();
   $('#btn-insurance').onclick = () => insuranceFlow();
   $('#fixed-box').onclick = e => { const b = e.target.closest('[data-fixed]'); if (b) fixedFlow(b.dataset.fixed); else if (e.target.closest('[data-fixed-add]')) fixedAdd(); };
+  $('#plain-box').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.plainFee) plainFlow({ month: b.dataset.plainFee, category: FEE });
+    else if (b.dataset.plain) editSlip(b.dataset.m, b.dataset.plain);
+    else plainFlow();
+  };
   $('#credit').onclick = e => { if (e.target.closest('[data-credit]')) creditFlow(); };
   $('#month-box').onclick = e => {
     const b = e.target.closest('[data-hm]'); if (!b) return;
