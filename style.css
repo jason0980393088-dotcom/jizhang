@@ -664,3 +664,8 @@ body.dropping::after { content: '放開就加進來'; position: fixed; inset: 12
 .stmt-off ul { list-style: none; margin: 6px 0; padding: 0; } .stmt-off li { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); font-weight: 600; }
 .stmt-off .no { flex: 1; min-width: 0; overflow-wrap: anywhere; } .stmt-off small { font-size: .84rem; }
 .off-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 99px; background: var(--seal-bg); color: var(--seal); font-size: .76rem; }
+
+/* 9 月以前的單，自動清掉的紀錄 */
+.lock-gone { margin: 14px 0; font-size: .9rem; } .lock-gone summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; opacity: .8; }
+.lock-gone ul { list-style: none; margin: 0; padding: 0; } .lock-gone li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 0; border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); } .lock-gone li > span:first-child { flex: 1; min-width: 0; }
+.lock-gone button { min-height: 44px; padding: 0 12px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 10px; background: none; color: inherit; font: inherit; } .lock-gone .link { margin-top: 8px; }
