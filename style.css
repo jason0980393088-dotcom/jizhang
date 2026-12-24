@@ -657,3 +657,10 @@ body.dropping::after { content: '放開就加進來'; position: fixed; inset: 12
 /* 新增固定項目 */
 .fixed .fx-add { color: var(--ink); } .fixed .fx-add svg { width: 20px; height: 20px; color: inherit; }
 .fx-sug { display: flex; flex-wrap: wrap; gap: 8px; } .fx-sug [aria-pressed=true] { background: var(--brand); color: #fff; border-color: var(--brand); }
+
+/* 總單上沒有的單：紅色標出來 */
+.stmt-off { margin: 14px 0; padding: 10px 12px; border-radius: 10px; background: var(--seal-bg); color: var(--seal); }
+.stmt-off p { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin: 0; } .stmt-off p b { font-size: 1.05rem; }
+.stmt-off ul { list-style: none; margin: 6px 0; padding: 0; } .stmt-off li { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); font-weight: 600; }
+.stmt-off .no { flex: 1; min-width: 0; overflow-wrap: anywhere; } .stmt-off small { font-size: .84rem; }
+.off-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 99px; background: var(--seal-bg); color: var(--seal); font-size: .76rem; }

@@ -2,7 +2,7 @@
 // 金鑰、網址、連線密碼只存在這支手機（localStorage），不會放進程式碼。
 import Anthropic from './vendor/anthropic.js';
 
-const VER = '1.12.0';
+const VER = '1.13.0';
 const DEFAULT_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材', '勞健保（公司負擔）', '租金', '水電瓦斯', '平台與刷卡手續費',
   '行銷廣告', '清潔衛生', '耗材用品', '餐具', '修繕', '網路資訊', '生財設備'];
 const FOOD_CATS = ['海鮮', '肉菜乾貨', '酒水飲料', '其他食材'];
@@ -340,7 +340,7 @@ async function ping(quiet) {
   if (!c.url) { connStatus('還沒設定，請按右上角齒輪', 'bad'); return null; }
   try {
     const asked = Date.now(), j = await callSheet({ action: 'ping' });
-    store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, fixed: j.fixed || null, asked, at: Date.now() });
+    store.set('info', { name: j.name, vendors: j.vendors || [], categories: j.categories?.length ? j.categories : DEFAULT_CATS, catGroups: j.catGroups || [], recorded: j.recorded || [], credit: j.credit || null, fixed: j.fixed || null, stmts: j.stmts || [], asked, at: Date.now() });
     if (j.cleared > store.get('cleared', 0)) { store.set('history', store.get('history', []).filter(h => (h.at || 0) > j.cleared)); store.set('cleared', j.cleared); booksStale(); }
     if (j.cleared > store.get('purged', 0) && !doWrite.busy) await purge(j.cleared);
     connStatus(`已連線：${j.name}，${(j.vendors || []).length} 家廠商`, 'ok');
@@ -1193,7 +1193,9 @@ function dupOf(it, rec) {
   if (!d || it.force || !['ready'].includes(it.status)) return '';
   if (isStmt(it)) {
     if (!d.vendor || !d.statement_lines.length) return '';
-    return stmtPlan(it, rec).every(p => p.state === 'done') ? '這張總單上的每一筆都記過了' : '';
+    const plan = stmtPlan(it, rec);
+    if (stmtFull(d, plan) && !stmtKnown(d) && normDate(d.period_to) >= firstDay()) return ''; // 每一筆都記過了，也要確認一次，才會記住這期總單、標出沒有的
+    return plan.every(p => p.state === 'done' || p.state === 'locked') && plan.some(p => p.state === 'done') ? '這張總單上的每一筆都記過了' : '';
   }
   const k = noKey(d.doc_no), t = num(d.total), day = normDate(d.date);
   const fm = fixedHit(d);
@@ -1201,6 +1203,10 @@ function dupOf(it, rec) {
   if (!k || !d.vendor) return '';
   const same = (amount, date) => t === null ? !day || !date || date === day : near(amount, t); // 沒看到總價的，日期也要一樣才算
   const all = rec || recordedAll(), old = all.find(r => r.k === k && r.vendor === d.vendor);
+  if (old && t !== null && !near(old.amount, t)) { // 單據跟總單金額不同、試算表已經照總單記：不用再問
+    const s = onStmt(d);
+    if (s && !s.none && near(s.amount, old.amount)) return `已經照總單記 ${money(old.amount)}（這張寫 ${money(t)}）`;
+  }
   if (old && same(old.amount, old.date)) return `${Number(String(old.month || old.date).slice(5, 7))} 月已經記過這張了`;
   if (!old && day && t !== null) { // 廠商總單上的單號有時跟單據不一樣：總單補記過同一天、同金額的，就是同一張。同一天有好幾筆一樣的，一筆只抵一張
     const peers = [...items.values()].filter(o => o !== it && o.data && !isStmt(o) && ['ready', 'confirmed'].includes(o.status) && o.data.vendor === d.vendor && normDate(o.data.date) === day && near(num(o.data.total), t)).map(o => ({ k: noKey(o.data.doc_no), created: o.created }));
@@ -1256,6 +1262,9 @@ function checks(it) {
     const s = d.amounts.reduce((a, b) => a + b, 0), diff = Math.round(tt - s);
     if (Math.abs(diff) >= 1 && !(num(d.tax) && Math.abs(diff - num(d.tax)) < 1)) w.push(['warn', `單子上的金額一筆一筆加起來是 ${money(s)}，總計讀到 ${money(tt)}，差 ${money(diff)}，請看一下照片`]);
   }
+  const st = onStmt(d);
+  if (st?.none) w.push(['bad', '總單上沒有這張。那期的總單已經記過了，上面找不到這個單號，也沒有同一天、同金額的']);
+  else if (st && tt !== null && !near(st.amount, tt)) w.push(['warn', `總單上這張是 ${money(st.amount)}，會照總單記，備註寫原本的 ${money(tt)}`]);
   if (feeOff(d)) w.push(['warn', `這是 ${monShort(d.fee_month)}的費用，記到 ${monShort(d.fee_month)}（單據日期 ${slashDay(normDate(d.date)).slice(5)}）`]);
   if (d.handwritten) w.push(['warn', '手寫：' + d.handwritten]);
   // 分頁的事由上面的判斷講，接好了就不用再提
@@ -1273,7 +1282,7 @@ function checks(it) {
 const reviewList = () => [...items.values()].filter(it => !['deleted', 'written', 'photo'].includes(it.status)).sort((a, b) => a.created - b.created);
 
 /** 這張卡片是照什麼判斷畫的。記過了沒、總單對到哪些，會因為別張單或試算表更新而變，變了就要重畫 */
-const slideSig = (it, rec) => [it.status, it.rv || 0, JSON.stringify(fixedList() || 0), JSON.stringify(yearIssue(it)), clashSig(it, rec), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
+const slideSig = (it, rec) => [it.status, it.rv || 0, it.data && !['reading', 'waiting'].includes(it.status) ? JSON.stringify(isStmt(it) ? [stmtKnown(it.data), offStmt(it, rec)] : onStmt(it.data)) : '', JSON.stringify(fixedList() || 0), JSON.stringify(yearIssue(it)), clashSig(it, rec), it.v || 0, dupOf(it, rec), it.data && isStmt(it) ? stmtPlan(it, rec).map(p => p.state).join() + [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length : ''].join('|');
 
 /** 剛蓋章的那張先留在原位，蓋好才收到後面 */
 const hold = new Set();
@@ -1494,6 +1503,48 @@ function slideEl(it) {
 const lastDayOf = ym => { const [y, m] = ym.split('.').map(Number); return `${y}-${pad2(m)}-${pad2(new Date(y, m, 0).getDate())}`; };
 
 /** 總單一行一行對：done 記過了、batch 這批有拍、diff 單號一樣金額不同、new 還沒記 */
+// 以總單為準：試算表後端記住每期總單有哪些單（info.stmts），金額照總單、總單上沒有的標出來
+const NOT_ON = '⚠ 總單上沒有';
+/** 每一張單對到總單的第幾行（沒有就 -1）：先比單號，再比同一天、同金額。一行只抵一張（後端 比總單_ 要一樣） */
+function matchLines(slips, lines) {
+  const used = new Set(), out = slips.map(() => -1);
+  const pass = hit => slips.forEach((s, i) => {
+    if (out[i] >= 0) return;
+    const j = lines.findIndex((x, n) => !used.has(n) && hit(s, x));
+    if (j >= 0) { used.add(j); out[i] = j; }
+  });
+  pass((s, x) => noKey(s.no) && noKey(s.no) === noKey(x[0]));
+  pass((s, x) => s.date === x[1] && near(s.amount, x[2]));
+  return out;
+}
+const stmts = () => store.get('info', {})?.stmts || [];
+/** 這張總單可不可以拿來當標準：期間有讀到，而且每一筆加起來等於總額（少拍一頁、讀錯一行都不會等於） */
+const stmtFull = (d, plan) => !!d.period_from && !!d.period_to && num(d.total) !== null && plan.length > 0 && plan.every(p => p.a !== null && p.dt) && near(num(d.total), Math.round(plan.reduce((t, p) => t + p.a, 0) * 100) / 100);
+/** 這期總單已經記住了 */
+const stmtKnown = d => stmts().some(x => x.vendor === d.vendor && x.to === normDate(d.period_to) && x.full);
+/** 這張單在記過的總單上是哪一筆：{amount}；那期總單有拍齊、上面卻沒有：{none:true}；沒有總單可以比：null */
+function onStmt(d) {
+  const no = noKey(d.doc_no), day = normDate(d.date), t = num(d.total), S = stmts().filter(x => x.vendor === d.vendor);
+  if (!S.length || !day) return null;
+  for (const x of S) {
+    const l = x.lines.find(y => no && noKey(y[0]) === no) || (t !== null && x.lines.find(y => y[1] === day && near(y[2], t)));
+    if (l) return { amount: l[2] };
+  }
+  return S.some(x => x.full && day >= x.from && day <= x.to) ? { none: true } : null;
+}
+/** 這張總單的期間裡，試算表記過的、這批拍的，哪些不在總單上 */
+function offStmt(it, rec) {
+  const d = it.data, a = normDate(d.period_from), b = normDate(d.period_to);
+  if (!d.vendor || !a || !b) return [];
+  const lines = d.statement_lines.map(x => [x.doc_no || '', normDate(x.date), num(x.amount)]);
+  const all = (rec || recordedAll()).filter(r => r.vendor === d.vendor).map(r => ({ no: r.no || '', date: r.date, amount: r.amount, k: r.k }));
+  const batch = [...items.values()].filter(o => o !== it && o.data && !isStmt(o) && ['ready', 'confirmed'].includes(o.status) && o.data.vendor === d.vendor)
+    .map(o => ({ no: o.data.doc_no || '', date: normDate(o.data.date), amount: num(o.data.total), k: noKey(o.data.doc_no), batch: true }))
+    .filter(o => !all.some(r => (o.k && r.k === o.k) || (r.date === o.date && near(r.amount, o.amount))));
+  const L = [...all, ...batch].filter(x => x.date >= a && x.date <= b && x.date >= firstDay()), m = matchLines(L, lines);
+  return L.filter((x, i) => m[i] < 0).sort((x, y) => x.date.localeCompare(y.date));
+}
+
 function stmtPlan(it, rec) {
   const d = it.data, used = new Set(), usedB = new Set();
   const rs = (rec || recordedAll()).filter(r => r.vendor === d.vendor);
@@ -1525,10 +1576,11 @@ function statementBody(it) {
   const months = [...new Set(plan.map(p => p.dt.slice(0, 7)).filter(Boolean))].sort();
   const row = (name, list) => list.length ? `<div><dt>${name}<small>${list.length} 筆</small></dt><dd class="amt">${money(sum(list))}</dd></div>` : '';
   const TAG = { locked: '已鎖定', done: '記過了', batch: '這批有拍', diff: '金額不同', unclear: '看不清楚' };
-  const line = p => `<li class="${p.state}"><span class="amt">${esc(p.dt.slice(5).replace('-', '/') || '—')}</span><span class="no">${esc(p.x.doc_no || '（無單號）')}</span>${p.x.kind === '退空瓶' ? '<b class="back">退瓶</b>' : ''}${TAG[p.state] ? `<b>${TAG[p.state]}</b>` : ''}<span class="amt">${p.a === null ? '—' : money(p.a)}</span>${p.state === 'diff' ? `<small>試算表記的是 ${money(p.s.amount)}，要用哪一個？</small>${locked ? '' : `<span class="line-pick"><button class="small-btn" data-act="line-old" data-i="${p.i}">留試算表 ${money(p.s.amount)}</button><button class="small-btn" data-act="line-this" data-i="${p.i}">用總單 ${money(p.a)}</button></span>`}` : ''}</li>`;
+  const full = stmtFull(d, plan), off = offStmt(it), DIFF = full ? '照總單改' : '金額不同';
+  const line = p => `<li class="${p.state}"><span class="amt">${esc(p.dt.slice(5).replace('-', '/') || '—')}</span><span class="no">${esc(p.x.doc_no || '（無單號）')}</span>${p.x.kind === '退空瓶' ? '<b class="back">退瓶</b>' : ''}${TAG[p.state] ? `<b>${p.state === 'diff' ? DIFF : TAG[p.state]}</b>` : ''}<span class="amt">${p.a === null ? '—' : money(p.a)}</span>${p.state === 'diff' && full ? `<small>試算表原本是 ${money(p.s.amount)}，確認後改成 ${money(p.a)}</small>` : p.state === 'diff' ? `<small>試算表記的是 ${money(p.s.amount)}，要用哪一個？</small>${locked ? '' : `<span class="line-pick"><button class="small-btn" data-act="line-old" data-i="${p.i}">留試算表 ${money(p.s.amount)}</button><button class="small-btn" data-act="line-this" data-i="${p.i}">用總單 ${money(p.a)}</button></span>`}` : ''}</li>`;
   const reading = [...items.values()].filter(o => ['reading', 'waiting'].includes(o.status)).length, yi = yearIssue(it), lk = of('locked');
   return `${yi ? yearHtml(yi) : ''}<span class="status ${locked ? 'confirmed' : 'ready'}">${locked ? '總單，已確認' : '總單'}</span>${it.pages ? `<span class="status joined">${it.pages.length} 頁接成一張</span>` : ''}
-    <ul class="warns">${!d.vendor ? '<li class="bad">先在下面填廠商名稱，才能比對</li>' : ''}${!plan.length ? '<li class="bad">沒有讀到一筆一筆的明細，請重讀或重拍</li>' : ''}${!yi && lk.length ? `<li class="warn">有 ${lk.length} 筆是 2026 年 9 月以前的，已經鎖定，不會記</li>` : ''}${un.length ? `<li class="bad">有 ${un.length} 筆看不清楚，不會記：請重讀或自己補</li>` : ''}${diff.length ? `<li class="bad">有 ${diff.length} 筆單號一樣、金額不一樣，在下面選要用哪一個</li>` : ''}${reading ? `<li class="warn">還有 ${reading} 張單據在讀，等讀完再確認比較準</li>` : ''}</ul>
+    <ul class="warns">${!d.vendor ? '<li class="bad">先在下面填廠商名稱，才能比對</li>' : ''}${!plan.length ? '<li class="bad">沒有讀到一筆一筆的明細，請重讀或重拍</li>' : ''}${!yi && lk.length ? `<li class="warn">有 ${lk.length} 筆是 2026 年 9 月以前的，已經鎖定，不會記</li>` : ''}${un.length ? `<li class="bad">有 ${un.length} 筆看不清楚，不會記：請重讀或自己補</li>` : ''}${diff.length ? full ? `<li class="warn">有 ${diff.length} 筆金額不一樣，會照總單改</li>` : `<li class="bad">有 ${diff.length} 筆單號一樣、金額不一樣，在下面選要用哪一個</li>` : ''}${reading ? `<li class="warn">還有 ${reading} 張單據在讀，等讀完再確認比較準</li>` : ''}</ul>
     <div class="stmt">
       <p class="stmt-who"><b>${esc(d.vendor)}</b>${d.period_from ? `<span class="muted">${esc(d.period_from.replace(/-/g, '/'))}～${esc((d.period_to || '').replace(/-/g, '/'))}</span>` : ''}</p>
       <dl class="stmt-calc">
@@ -1537,6 +1589,10 @@ function statementBody(it) {
         ${gap === null ? '<div class="no"><dt>總單上的總額沒讀到，請對照片</dt></div>' : gap ? `<div class="no"><dt>總單印的是 ${money(t)}，差 ${money(gap)}<small>可能有一行讀錯，請對照片</small></dt></div>` : `<div class="ok"><dt>${icon('ok')}跟總單的總額一樣</dt></div>`}
       </dl>
       ${months.length > 1 ? `<p class="muted stmt-note">${months.map(m => `${Number(m.slice(5))} 月 ${money(sum(plan.filter(p => p.dt.startsWith(m))))}`).join('、')}（退瓶已經扣掉）</p>` : ''}
+      ${!off.length ? '' : full ? `<div class="stmt-off"><p><b>總單上沒有</b><span>${off.length} 筆，共 <span class="amt">${money(off.reduce((a, x) => a + (x.amount || 0), 0))}</span></span></p>
+        <ul>${off.map(x => `<li><span class="amt">${esc(slashDay(x.date).slice(5))}</span><span class="no">${esc(x.no || '（無單號）')}${x.batch ? '（這批拍的）' : ''}</span><span class="amt">${money(x.amount)}</span></li>`).join('')}</ul>
+        <small>確認後，這幾筆的備註會寫「${NOT_ON}」。不會自動刪，要刪的話到「看帳」的單據按「刪掉」。</small></div>`
+      : `<p class="muted stmt-note">試算表有 ${off.length} 筆不在這張總單上。總單的總額還沒對上（可能少拍一頁），先不標。</p>`}
       <p class="stmt-h">照總單的順序<small>${[neu.length ? `這次補記 ${neu.length} 筆` : '', done.length ? `跳過 ${done.length} 筆` : ''].filter(Boolean).join('，')}</small></p>
       <ul class="stmt-list">${plan.map(line).join('')}</ul>
     </div>
@@ -1554,7 +1610,7 @@ function saveStatement(it) {
   if (!String(d.vendor || '').trim()) { toast('請先填廠商'); return; }
   if (yearIssue(it)) { refresh(it); toast('先看一下年份對不對'); return; }
   if (!plan.length) { toast('沒有讀到明細，請先重讀'); return; }
-  const left = plan.filter(p => p.state === 'diff').length;
+  const left = stmtFull(d, plan) ? 0 : plan.filter(p => p.state === 'diff').length; // 總額對得上就照總單，不用選
   if (left) { toast(`還有 ${left} 筆金額不一樣，先選要用哪一個`, 3500); $('#slides').querySelector(`[data-id="${it.id}"] .line-pick`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   const gap = num(d.total) === null ? 0 : Math.round(num(d.total) - plan.reduce((t, p) => t + (p.a || 0), 0));
   if (gap && !confirm(`每一筆加起來跟總額差 ${money(gap)}，可能有一行讀錯。\n\n還是要確認嗎？`)) return;
@@ -1813,7 +1869,11 @@ function slipsOf(it) {
   const d = it.data, vendor = d.vendor.trim(), hash = it.hash || 'u' + it.id.slice(0, 12);
   const category = (isStmt(it) && catOfVendor(vendor)) || d.category; // 總單的卡片上不能選分類：已知廠商就用設定裡的
   const base = { vendor, vendorFullName: d.vendor_full_name || '', category, categoryGroup: cats().includes(category) ? undefined : (d.catGroup === '食材' ? '食材' : '費用') };
-  if (!isStmt(it)) return [{ ...base, id: it.id, month: slipMonth(d), date: d.date.replace(/-/g, '/'), no: (d.doc_no || '').trim(), amount: num(d.total) || 0, notes: it.notes || '', hash }];
+  if (!isStmt(it)) {
+    const st = onStmt(d), t = num(d.total) || 0, fix = st && !st.none && !near(st.amount, t);
+    return [{ ...base, id: it.id, month: slipMonth(d), date: d.date.replace(/-/g, '/'), no: (d.doc_no || '').trim(), amount: fix ? st.amount : t, hash,
+      notes: [st?.none ? NOT_ON : '', it.notes || '', fix ? `單據寫 ${fmt(t)}，照總單` : ''].filter(Boolean).join('；') }];
+  }
   return stmtPlan(it).filter(p => p.state === 'new').map(p => ({ ...base, id: `${it.id}:${p.i}`, month: p.dt.slice(0, 7).replace('-', '.'), date: p.dt.replace(/-/g, '/'), no: String(p.x.doc_no || '').trim(),
     amount: p.a, notes: p.x.kind === '退空瓶' ? '退空瓶（總單）' : p.a < 0 ? '折抵（總單）' : '從總單補記', hash: `${hash}#L${p.i}_${p.a}` }));
 }
@@ -1860,7 +1920,8 @@ async function doWriteNow(list, auto) {
     if (isStmt(it)) {
       const d = it.data;
       it.stmt = { month: (d.period_to || d.date || slips[0]?.date || ymOf(new Date())).slice(0, 7).replace(/[-/]/, '.'), vendor: d.vendor.trim(), amount: num(d.total), category: d.category, fill: stmtFill(d) && num(d.total) !== null && normDate(d.period_to) >= firstDay(),
-        period: d.period_from ? `${d.period_from.replace(/-/g, '/')}～${(d.period_to || '').replace(/-/g, '/')}` : '', note: `總單 ${d.statement_lines.length} 筆` };
+        period: d.period_from ? `${d.period_from.replace(/-/g, '/')}～${(d.period_to || '').replace(/-/g, '/')}` : '', note: `總單 ${d.statement_lines.length} 筆`,
+        from: normDate(d.period_from), to: normDate(d.period_to), full: stmtFull(d, stmtPlan(it)) ? 1 : 0, lines: d.statement_lines.map(x => [String(x.doc_no || ''), normDate(x.date), num(x.amount)]) };
       if (!slips.length) log.insertAdjacentHTML('beforeend', `<li class="ok">總單　${esc(d.vendor)}　每一筆都記過了</li>`);
     }
     save(it);
@@ -1906,6 +1967,7 @@ async function pumpPhotos() {
         if (it.targets.length || it.stmt) await needPhotos(it);
         if (it.targets.length || it.stmt) await callSheet({ action: 'attach', targets: it.targets, stmt: it.stmt, photo: { mime: 'image/jpeg', data: await blobToB64(it.photo) } });
         items.delete(it.id); await dbDel(it.id);
+        if (it.stmt) syncPing(); // 記住了新的總單：金額、標示更新了
         if (urls.has(it.id)) { URL.revokeObjectURL(urls.get(it.id)); urls.delete(it.id); }
         booksStale();
       } catch (e) {
@@ -2279,7 +2341,7 @@ function renderVendors(m) {
   const li = x => {
     const slips = m.slips.filter(s => s.vendor === x.name).sort((a, b) => String(b.date).localeCompare(String(a.date)));
     const st = x.statement !== null && x.statement !== undefined ? `<p class="m">對帳單 <span class="amt">${money(x.statement)}</span>　${esc(x.status.replace(/^[✅⚠]\s*/, ''))}</p>` : '';
-    const body = slips.length ? slips.map(s => `<div class="slip-card"><div class="m">${esc(s.date)}　單號 ${esc(s.no || '（無）')}　<span class="amt">${money(s.amount)}</span></div>${slipBody(s, m.month)}</div>`).join('')
+    const body = slips.length ? slips.map(s => `<div class="slip-card"><div class="m">${esc(s.date)}　單號 ${esc(s.no || '（無）')}　<span class="amt">${money(s.amount)}</span>${offTag(s)}</div>${slipBody(s, m.month)}</div>`).join('')
       : '<p class="m">這個月還沒有這家的單據</p>';
     return `<li><details><summary><div><div class="t">${esc(x.name)}</div><div class="m">${esc(x.category)}　${x.count ? x.count + ' 張' : '還沒有單'}</div></div><span class="amt">${money(x.amount)}</span></summary>
       <div class="open-body">${st}${body}</div></details></li>`;
@@ -2456,8 +2518,11 @@ function searchSlips(q) {
   }).sort((a, b) => normDate(b.date).localeCompare(normDate(a.date))).slice(0, 150);
 }
 
+/** 後端標在備註的「總單上沒有」 */
+const offTag = s => String(s.notes || '').includes(NOT_ON) ? ' <b class="off-tag">總單上沒有</b>' : '';
+
 function slipListHtml(ss, withMonth) {
-  return `<ul class="list">${ss.map(s => `<li><details><summary><div><div class="t">${esc(s.vendor)}</div><div class="m"><span class="amt">${esc(withMonth ? normDate(s.date).replace(/-/g, '/') : String(s.date).slice(5))}</span>　${esc(s.category)}${s.notes ? '　有備註' : ''}</div></div><span class="amt">${money(s.amount)}</span></summary>
+  return `<ul class="list">${ss.map(s => `<li><details><summary><div><div class="t">${esc(s.vendor)}</div><div class="m"><span class="amt">${esc(withMonth ? normDate(s.date).replace(/-/g, '/') : String(s.date).slice(5))}</span>　${esc(s.category)}${s.notes ? '　有備註' : ''}${offTag(s)}</div></div><span class="amt">${money(s.amount)}</span></summary>
     <div class="open-body"><div class="slip-card"><div class="m">單號 ${esc(s.no || '（無）')}</div>${slipBody(s, s.month)}</div></div></details></li>`).join('')}</ul>`;
 }
 
@@ -2481,7 +2546,7 @@ function renderSearchResults() {
 const CHECKS = {
   cat: '每張單的分類都有算進損益表', date: '單據日期都在這個月', dup: '沒有重複的單', photo: '每張單都有照片（沒單據的支出不算）',
   phone: '試算表跟當初確認的一模一樣', pl: '損益表每一項＝手打＋單據',
-  vendor: '廠商表的張數、金額對得上', stmt: '對帳單金額對得上',
+  vendor: '廠商表的張數、金額對得上', stmt: '跟總單對得上',
 };
 
 function auditMonth(m) {
@@ -2494,6 +2559,15 @@ function auditMonth(m) {
     const dm = normDate(s.date).slice(0, 7).replace('-', '.');
     if (dm && dm !== m.month && !String(s.notes || '').startsWith(`${Number(m.month.slice(5))} 月的費用`)) add('date', 'warn', `日期是 ${s.date}，卻記在 ${Number(m.month.slice(5))} 月`, s);
     if (!s.photo && !noSlip(s)) add('photo', 'warn', '沒有照片', s);
+  });
+  // 跟總單比：總單上沒有的、金額跟總單不一樣的
+  const paid = new Map();
+  if (m.month >= FIRST_NEW) stmts().filter(x => x.full).forEach(x => {
+    const L = slips.filter(s => s.vendor === x.vendor && normDate(s.date) >= x.from && normDate(s.date) <= x.to);
+    matchLines(L.map(s => ({ no: s.no, date: normDate(s.date), amount: s.amount })), x.lines).forEach((j, i) => {
+      if (j < 0) add('stmt', 'bad', '總單上沒有這張', L[i]);
+      else { paid.set(L[i], x.lines[j][2]); if (!near(x.lines[j][2], L[i].amount)) add('stmt', 'warn', `總單上是 ${money(x.lines[j][2])}，試算表記 ${money(L[i].amount)}`, L[i]); }
+    });
   });
   const groupBy = (arr, key) => { const o = {}; arr.forEach(s => { const k = key(s); if (k) (o[k] = o[k] || []).push(s); }); return Object.values(o).filter(a => a.length > 1); };
   groupBy(slips, s => noKey(s.no) ? keyOf(s.vendor, s.no) : '').forEach(a => a.slice(1).forEach(s => add('dup', 'bad', `重複：「${s.vendor}」單號 ${s.no} 記了 ${a.length} 次`, s)));
@@ -2512,7 +2586,7 @@ function auditMonth(m) {
     if (normDate(s.date) !== normDate(h.date)) d.push(`日期 ${normDate(h.date).slice(5)} → ${normDate(s.date).slice(5)}`);
     if (s.vendor !== h.vendor) d.push(`廠商 ${h.vendor} → ${s.vendor}`);
     if (noKey(s.no) !== noKey(h.no)) d.push(`單號 ${h.no || '（無）'} → ${s.no || '（無）'}`);
-    if (Math.abs(s.amount - (h.amount || 0)) >= 1) d.push(`金額 ${money(h.amount)} → ${money(s.amount)}`);
+    if (Math.abs(s.amount - (h.amount || 0)) >= 1 && !(paid.has(s) && near(paid.get(s), s.amount))) d.push(`金額 ${money(h.amount)} → ${money(s.amount)}`);
     if (h.category && s.category !== h.category) d.push(`分類 ${h.category} → ${s.category}`);
     if (d.length) add('phone', 'warn', `試算表跟當初確認的不一樣：${d.join('、')}`, s);
   });
@@ -3253,7 +3327,7 @@ async function mockSheet(body) {
   m.cats = m.cats || [];
   const catGroups = DEFAULT_CATS.map(c => ({ name: c, group: FOOD_CATS.includes(c) ? '食材' : '費用' })).concat(m.cats);
   const done = x => { store.set('mockSheet', m); return x; };
-  if (body.action === 'ping') return done({ ok: true, name: '示範試算表', vendors: m.vendors, categories: catGroups.map(c => c.name), catGroups, recorded: m.recorded, credit: m.credit || null, fixed: mockFixed(m) });
+  if (body.action === 'ping') return done({ ok: true, name: '示範試算表', vendors: m.vendors, categories: catGroups.map(c => c.name), catGroups, recorded: m.recorded, credit: m.credit || null, fixed: mockFixed(m), stmts: m.lists || [] });
   if (body.action === 'write') {
     const results = body.slips.map(s => {
       if (m.recorded.some(r => r.vendor === s.vendor && ((s.no && noKey(r.no) === noKey(s.no)) || (s.hash && r.hash === s.hash)))) return { id: s.id, ok: true, skipped: true };
@@ -3263,6 +3337,7 @@ async function mockSheet(body) {
       if (!m.vendors.some(v => v.name === s.vendor)) m.vendors.push({ name: s.vendor, category: s.category, alias: s.vendorFullName });
       return { id: s.id, ok: true, row: 99 + m.recorded.filter(r => r.month === s.month).length };
     });
+    mockMark(m, true);
     return done({ ok: true, results });
   }
   if (body.action === 'books') return done(mockBooks(m));
@@ -3276,6 +3351,7 @@ async function mockSheet(body) {
       Object.assign(r, { month: s.month, date: s.date, vendor: s.vendor, no: s.no, category: s.category, amount: String(s.amount), notes: s.notes });
       if (moved) { m.recorded.splice(i, 1); m.recorded.push(r); }
     }
+    mockMark(m, false);
     return done({ ok: true });
   }
   if (body.action === 'statement') { m.stmts[body.month + '|' + body.vendor] = body.amount; return done({ ok: true }); }
@@ -3291,7 +3367,7 @@ async function mockSheet(body) {
   }
   if (body.action === 'insurance') { (m.ins = m.ins || {})[body.month] = body.amount; return done({ ok: true }); }
   if (body.action === 'credit') { if (body.set !== undefined) m.credit = { base: body.set, used: 0, at: new Date().toISOString() }; else if (m.credit) m.credit.used += body.add || 0; return done({ ok: true, credit: m.credit || null }); }
-  if (body.action === 'attach') { body.targets.forEach(t => { const x = m.recorded.find(y => y.hash === t.hash); if (x && !x.photo) x.photo = 'https://drive.google.com/file/d/demo-new'; }); if (body.stmt?.fill) m.stmts[body.stmt.month + '|' + body.stmt.vendor] = body.stmt.amount; return done({ ok: true }); }
+  if (body.action === 'attach') { if (body.stmt?.lines) mockStmt(m, body.stmt); body.targets.forEach(t => { const x = m.recorded.find(y => y.hash === t.hash); if (x && !x.photo) x.photo = 'https://drive.google.com/file/d/demo-new'; }); if (body.stmt?.fill) m.stmts[body.stmt.month + '|' + body.stmt.vendor] = body.stmt.amount; return done({ ok: true }); }
   if (body.action === 'photo') return { ok: true, mime: 'image/jpeg', data: '' };
   if (body.action === 'salary') {
     if (body.link) m.salaryLink = body.link;
@@ -3304,6 +3380,22 @@ async function mockSheet(body) {
   }
   if (body.action === 'export') return { ok: true, folder: '#', pdf: '#', csv: '#', photos: 6, slips: m.recorded.filter(r => r.month === body.month).length };
   return { ok: false, error: '不認得的動作：' + body.action };
+}
+function mockStmt(m, s) {
+  if (!s.from || !s.to) return;
+  m.lists = (m.lists || []).filter(x => x.vendor !== s.vendor || x.to !== s.to).concat([{ vendor: s.vendor, from: s.from, to: s.to, full: s.full, lines: s.lines }]);
+  mockMark(m, true);
+}
+function mockMark(m, fix) {
+  const L = (m.lists || []).filter(x => x.full), off = new Set();
+  L.forEach(x => {
+    const R = m.recorded.filter(r => r.vendor === x.vendor && r.month >= FIRST_NEW && normDate(r.date) >= x.from && normDate(r.date) <= x.to);
+    matchLines(R.map(r => ({ no: r.no, date: normDate(r.date), amount: num(r.amount) })), x.lines).forEach((j, i) => {
+      if (j < 0) off.add(R[i]);
+      else if (fix && !near(x.lines[j][2], num(R[i].amount))) { R[i].notes = [R[i].notes, `單據寫 ${fmt(R[i].amount)}，照總單`].filter(Boolean).join('；'); R[i].amount = String(x.lines[j][2]); }
+    });
+  });
+  m.recorded.filter(r => L.some(x => x.vendor === r.vendor)).forEach(r => { r.notes = [off.has(r) ? NOT_ON : '', ...String(r.notes || '').split('；').filter(x => x && x !== NOT_ON)].filter(Boolean).join('；'); });
 }
 const mockFixed = db => db.fixed || Object.entries(MOCK_FIXED).map(([name, amount]) => ({ name, list: [{ from: '0000.00', amount }] }));
 function mockBooks(db) {
